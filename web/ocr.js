@@ -498,6 +498,24 @@ const PDFSwapOCR = (() => {
         }
       }
     }
+    // a long name with a letter lost or added ("Quilfeather" for "Quillfeather"): small print and
+    // soft photos drop and double letters. Names only (letters, seven or more): a dropped digit
+    // would as often be another number as the same one.
+    const oneOff = (long, short) => { for (let k = 0; k < long.length; k++) if (long.slice(0, k) + long.slice(k + 1) === short) return true; return false; };
+    const names = rows.filter((r) => r.find.length >= 7 && /^\p{L}+$/u.test(r.find));
+    if (names.length) for (const line of pageText(res)) {
+      const t = line.text;
+      for (const row of names) {
+        const f = row.find;
+        for (const len of [f.length - 1, f.length + 1]) for (let s = 0; s + len <= t.length; s++) {
+          if ((s > 0 && ALNUM.test(t[s - 1])) || (s + len < t.length && ALNUM.test(t[s + len]))) continue;
+          const w = t.slice(s, s + len);
+          if (!(len < f.length ? oneOff(f, w) : oneOff(w, f))) continue;
+          if (out.some((o) => o.line === line && o.s < s + len && o.e > s)) continue;
+          out.push({ line, s, e: s + len, row, fuzzy: true });
+        }
+      }
+    }
     // a value both readers read is painted once, where Tesseract read it (its letter boxes are
     // the ink's own); one only the second reader read is painted where that reader read it
     const span = (o) => {
