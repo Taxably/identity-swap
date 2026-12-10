@@ -315,7 +315,7 @@ const PDFSwapOCR = (() => {
     // a PDF's page drawn whole, read by the second reader alone (Tesseract has read its pictures)
     if (job.only === "docling") return { w: job.w, h: job.h, ink: 0, marks: [], mean: 0, rectTexts: null, docling: dl ? { lines: 0, added: 0 } : null, lines: dl ? (await D.read(dl, job.gray, job.w, job.h)).map((l) => ({ words: l.words, pass: 4, dl: true })) : [] };
     const res = readPage(M, api, job);
-    if (dl && !job.rects && !res.notText) D.merge(res, await D.read(dl, job.gray, job.w, job.h));
+    if (dl && !job.rects && !res.notText && !job.noSecond) D.merge(res, await D.read(dl, job.gray, job.w, job.h));
     return res;
   }
   /** The worker the reader runs in: the Tesseract module's own script, the second reader's
@@ -376,7 +376,7 @@ const PDFSwapOCR = (() => {
         let timer, res;
         try {
           res = await Promise.race([
-            reader.read({ gray: g, w: sw, h: sh, dpi: dpi * (same ? 1 : s), coverage: opts.coverage !== false, rects, only: opts.only || null }),
+            reader.read({ gray: g, w: sw, h: sh, dpi: dpi * (same ? 1 : s), coverage: opts.coverage !== false, rects, only: opts.only || null, noSecond: !!opts.noSecond }),
             new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("reading this page took more than " + Math.round(timeout / 60000) + " minutes")), timeout); }),
           ]);
         } catch (e) { clearTimeout(timer); try { reader.close(); } catch (e2) { /* already gone */ } drop(); throw e; }
@@ -1663,16 +1663,27 @@ const PDFSwapOCR = (() => {
    * that reads best. m is how the picture sits on the screen to begin with. */
   const TURNS = [null, ([x, y]) => [-x, -y], ([x, y]) => [-y, x], ([x, y]) => [y, -x]];
   async function readUpright(svc, px, m0, dpi) {
-    let best = null;
-    for (const turn of TURNS) {
-      const m = turn ? [...turn([m0[0], m0[1]]), ...turn([m0[2], m0[3]])] : m0;
-      const up = orient(px, m);
-      const res = await svc.reader.read(toGray(up.data, up.w * up.h), up.w, up.h, dpi);
-      if (res.notText) return { res, m };
-      const good = res.lines.reduce((n, l) => n + l.words.filter((wd) => wd.conf >= 70).length, 0);
-      if (!best || good > best.good) best = { res, m, good };
+    // The way up is judged by Tesseract's words alone: the second reader reads text set on end
+    // as well as text set across, so its words would pass a sideways page as upright, and
+    // Tesseract (whose boxes the painting uses) would be left with a page it read as noise.
+    const score = (res) => res.lines.reduce((n, l) => n + (l.dl ? 0 : l.words.filter((wd) => wd.conf >= 70).length), 0);
+    const turned = (turn) => (turn ? [...turn([m0[0], m0[1]]), ...turn([m0[2], m0[3]])] : m0);
+    const readAt = (m, noSecond) => { const up = orient(px, m); return svc.reader.read(toGray(up.data, up.w * up.h), up.w, up.h, dpi, { noSecond }); };
+    // the picture as it sits, read by both readers: the usual case, and the only read it needs
+    const first = await readAt(m0, false);
+    if (first.notText) return { res: first, m: m0 };
+    const g0 = score(first);
+    if (g0 >= 12 && first.mean >= 70) return { res: first, m: m0 };
+    // it reads poorly: the other three ways up are read by Tesseract alone, and the best of the
+    // four is read by both
+    let best = { res: first, m: m0, good: g0, full: true };
+    for (const turn of TURNS.slice(1)) {
+      const m = turned(turn), res = await readAt(m, true);
+      const good = score(res);
+      if (good > best.good) best = { res, m, good, full: false };
       if (good >= 12 && res.mean >= 70) break;
     }
+    if (!best.full) best.res = await readAt(best.m, false);
     return best;
   }
   /** Whether a picture is an ID card (a driver's licence, a state ID, a passport): three of the

@@ -67,7 +67,7 @@ def main(out):
         im.convert("L" if im.mode in ("L", "1") else "RGB").save(os.path.join(out, name + ".png"))
         meta[name] = {"dpi": dpi}
     text = " ".join(t for _, _, t in scan.LINES)
-    json.dump({"text": text, "values": VALUES, "cases": meta}, open(os.path.join(out, "truth.json"), "w"))
+    json.dump({"text": text, "values": VALUES, "rows": scan.ROWS, "cases": meta}, open(os.path.join(out, "truth.json"), "w"))
     print(len(cases), "pictures in", out)
 
 
