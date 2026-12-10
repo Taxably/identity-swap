@@ -2124,6 +2124,7 @@ const PDFSwapOCR = (() => {
         }
         for (const pr of done.problems) out.occurrences.push(occurrence(pr.occ, pic.page, label, false, pr.why));
         if (ok && done.portraits.length) out.extraAllowed.push(...done.portraits.flatMap(pdfBoxes));
+        if (ok && done.wiped && done.wiped.length) out.extraAllowed.push(...done.wiped.flatMap(pdfBoxes));
         if (ok && done.erased.length) {
           out.warnings.push(label + ": " + done.erased.length + (done.erased.length === 1 ? " place" : " places") + " of writing that could not be read erased");
           out.extraAllowed.push(...done.erased.flatMap(pdfBoxes));
