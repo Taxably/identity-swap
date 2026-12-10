@@ -11,6 +11,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("build", os.path.join(HERE, "build.py"))
 build = importlib.util.module_from_spec(spec); spec.loader.exec_module(build)
 
+# [old text in the built page, new text in template.html]: what a template change looks like to splice
+TEMPLATE_EDITS = [
+    ('''      <button id="pick" type="button">Choose folder</button>
+      <input id="pickInput" type="file" webkitdirectory multiple hidden>
+      <p>or drag the folder here</p>''', None),
+    ("<h2>Choose the client folder</h2>", "<h2>Choose the client folder or files</h2>"),
+]
+
+_t = open(os.path.join(HERE, "template.html"), encoding="utf-8").read()
+_a = _t.index('      <button id="pick"'); _b = _t.index("</p>", _a) + 4
+TEMPLATE_EDITS[0] = (TEMPLATE_EDITS[0][0], _t[_a:_b])
+
 def app_block():
     parts = []
     for name in build.APP:
@@ -28,6 +40,18 @@ def main():
     last = "/* ---- %s ---- */\n" % build.APP[-1]
     e = page.index("</script>", page.index(last, s))
     new = page[:s] + app_block() + "\n" + page[e:]
+    # what a build puts in besides the app: the handwriting face (after the models) and its licence (last)
+    # template.html's own changes since the page was last built, put in the same way (each only once)
+    tpl = open(os.path.join(HERE, "template.html"), encoding="utf-8").read()
+    for old, nw in TEMPLATE_EDITS:
+        if nw in tpl and old in new and nw not in new:
+            new = new.replace(old, nw, 1)
+    if 'id="hand-font"' not in new:
+        k = new.index('<script type="text/plain" id="dl-keys">'); k = new.index("</script>\n", k) + len("</script>\n")
+        new = new[:k] + '<script type="text/plain" id="hand-font">' + build.hand_font() + "</script>\n" + new[k:]
+    if "==== Kalam Regular" not in new:
+        k = new.rindex("\n-->\n</body>")
+        new = new[:k] + "\n\n" + build.hand_notice() + new[k:]
     if a.check:
         print("identical" if new == page else "DIFFERENT (%d bytes)" % abs(len(new) - len(page))); return 0 if new == page else 1
     open(a.out or page_path, "w", encoding="utf-8", newline="").write(new)

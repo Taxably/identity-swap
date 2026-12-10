@@ -13,7 +13,7 @@ const PDFSwapEngine = (() => {
   const N = (s) => P().PDFName.of(s);
   const I = [1, 0, 0, 1, 0, 0];
   const TIGHTEN_LIMIT = 50; // thousandths of the font size a letter may be pulled in
-  const LOOSEN_LIMIT = 50; // ... or pushed out: well under the tenth of an em text readers (pdf.js among them) take for a space
+  const LOOSEN_LIMIT = 28; // ... or pushed out: well under the tenth of an em text readers (pdf.js among them) take for a space
   const INVISIBLE = new Set([3, 7]);
   const SHOW = new Set(["Tj", "TJ", "'", '"']);
   const ALNUM = /[\p{L}\p{N}]/u;
@@ -334,7 +334,7 @@ const PDFSwapEngine = (() => {
   }
 
   function newPart(model, key, where, label, page, data, write, resources, rect) {
-    const part = { key, where, label, page, data, write, resources, rect, ops: [], glyphs: [], uses: [], problem: null, codes: new Map(), corrections: new Map(), deletes: new Set(), inserts: new Map() };
+    const part = { key, where, label, page, data, write, resources, rect, ops: [], glyphs: [], uses: [], problem: null, codes: new Map(), corrections: new Map(), tdShift: new Map(), deletes: new Set(), inserts: new Map() };
     try { part.ops = parse(data); } catch (e) { part.problem = REASONS.unreadable; }
     model.parts.push(part); model.byKey.set(key, part);
     return part;
@@ -408,7 +408,7 @@ const PDFSwapEngine = (() => {
           const code = codes[p];
           if (first) {
             f.used.set(code, (f.used.get(code) || 0) + 1);
-            part.glyphs.push({ code, text: f.text(code), font: f, op: idx, item: k, pos: p, size: gs.size, tw: gs.tw, tc: gs.tc, tr: gs.tr });
+            part.glyphs.push({ code, text: f.text(code), font: f, op: idx, item: k, pos: p, size: gs.size, th: gs.th, tw: gs.tw, tc: gs.tc, tr: gs.tr });
           }
           const w = f.width(code) ?? 0;
           const scale = [gs.size * gs.th, 0, 0, gs.size, 0, gs.rise];
@@ -690,6 +690,19 @@ const PDFSwapEngine = (() => {
   }
   function plan(part, prepared, spacing = "spread", painted = null) {
     const { text, owner } = textOfPart(part);
+    // text drawn a letter at a time (`dx 0 Td <letter> Tj`): a kerning number after one letter moves
+    // nothing, because the next Td is measured from the line's start. The next letter is moved by
+    // changing that Td instead.
+    const perOp = new Map();
+    for (const g of part.glyphs) perOp.set(g.op, (perOp.get(g.op) || 0) + 1);
+    const tdNext = (from) => {
+      for (let q = from + 1; q < part.ops.length; q++) {
+        const o = part.ops[q].op, a = part.ops[q].args;
+        if (o === "Td" || o === "TD") return a.length === 2 && a[0].t === "n" && a[1].t === "n" ? q : -1;
+        if (SHOW.has(o) || o === "Tm" || o === "T*" || o === "ET" || o === "BT" || o === "Do") return -1;
+      }
+      return -1;
+    };
     const found = [];
     for (const [s, e, row] of findMatches(text, prepared)) {
       const occ = { page: part.page, where: part.where, label: part.label, row, replaced: false, reason: "", widthChange: 0, font: "", part: part.key, span: [], ins: [] };
@@ -765,13 +778,39 @@ const PDFSwapEngine = (() => {
         const inOp = new Map();
         for (const gi of span) { if (dels.has(gi)) continue; const op = part.glyphs[gi].op; if (!inOp.has(op)) inOp.set(op, []); inOp.get(op).push(gi); }
         const add = (gi, v) => part.corrections.set(gi, (part.corrections.get(gi) || 0) + v);
+        const spaceAt = (gi) => /\s/.test(newChar.has(gi) ? newChar.get(gi) : part.glyphs[gi].text);
+        const runOps = [...shift.keys()].filter((o) => Math.abs(shift.get(o)) > 1e-9).sort((a, b) => a - b);
+        if (spacing === "spread" && runOps.some((o) => perOp.get(o) === 1 && tdNext(o) >= 0)) {
+          // every letter of the value takes its share, the unchanged ones too: a gap is a Td
+          const allOps = [...new Set([...span.map((gi) => part.glyphs[gi].op), ...runOps])].sort((a, b) => a - b);
+          const A = (o) => shift.get(o) || 0;
+          const gOf = (o) => (inOp.get(o) || [])[0] ?? span.find((gi) => part.glyphs[gi].op === o);
+          const usable = (o) => perOp.get(o) === 1 && tdNext(o) >= 0;
+          const tot = allOps.reduce((x, o) => x + A(o), 0);
+          const gapOps = allOps.filter((o, k) => k < allOps.length - 1 && usable(o) && gOf(o) !== undefined && gOf(allOps[k + 1]) !== undefined && !spaceAt(gOf(o)) && !spaceAt(gOf(allOps[k + 1])));
+          let each = gapOps.length ? tot / gapOps.length : 0;
+          each = Math.max(-TIGHTEN_LIMIT, Math.min(TIGHTEN_LIMIT, each));
+          const c = new Map(allOps.map((o) => [o, gapOps.includes(o) ? each : 0]));
+          const lastOp = allOps[allOps.length - 1];
+          c.set(lastOp, c.get(lastOp) + (tot - each * gapOps.length));
+          for (const o of allOps) {
+            const q = tdNext(o), g = part.glyphs.find((x) => x.op === o);
+            if (!usable(o)) {
+              const mine = inOp.get(o) || [];
+              if (mine.length && Math.abs(c.get(o)) > 1e-9) add(mine[mine.length - 1], c.get(o));
+              continue;
+            }
+            const d = ((A(o) - c.get(o)) / 1000) * g.size * (g.th || 1);
+            if (Math.abs(d) > 1e-9) part.tdShift.set(q, (part.tdShift.get(q) || 0) + d);
+          }
+          shift.clear();
+        }
         for (const [op, total] of shift) {
           if (Math.abs(total) <= 1e-9) continue;
           // a stretch of the value drawn by its own operator: the correction after its last letter
           const letters = inOp.get(op) || span.filter((gi) => part.glyphs[gi].op === op);
           // only the gaps between two letters of a word: a space keeps its width, because a
           // reader takes a narrower one for no space at all (justified text keeps them tight)
-          const spaceAt = (gi) => /\s/.test(newChar.has(gi) ? newChar.get(gi) : part.glyphs[gi].text);
           const gaps = letters.slice(0, -1).filter((gi, k) => !spaceAt(gi) && !spaceAt(letters[k + 1])), last = letters[letters.length - 1];
           if (spacing !== "spread" || !gaps.length) { add(last, total); continue; }
           let each = total / gaps.length;
@@ -834,7 +873,7 @@ const PDFSwapEngine = (() => {
     return concat([out[0], " ", op.op]);
   }
   async function apply(part) {
-    if (!part.codes.size && !part.deletes.size && !part.inserts.size) return false;
+    if (!part.codes.size && !part.deletes.size && !part.inserts.size && !part.tdShift.size) return false;
     const byOp = new Map();
     for (const gi of new Set([...part.codes.keys(), ...part.corrections.keys(), ...part.deletes, ...part.inserts.keys()])) {
       const g = part.glyphs[gi];
@@ -844,8 +883,14 @@ const PDFSwapEngine = (() => {
       items.get(g.item).at.set(g.pos, { code: part.codes.get(gi), corr: part.corrections.get(gi) || 0, del: part.deletes.has(gi), ins: part.inserts.get(gi) || null });
     }
     const pieces = []; let last = 0;
-    for (const idx of [...byOp.keys()].sort((a, b) => a - b)) {
+    for (const idx of [...new Set([...byOp.keys(), ...part.tdShift.keys()])].sort((a, b) => a - b)) {
       const op = part.ops[idx];
+      if (!byOp.has(idx)) {
+        const [dx, dy] = op.args;
+        pieces.push(part.data.subarray(last, op.start), concat([formatNumber(dx.v + part.tdShift.get(idx)), " ", dy.raw, " ", op.op]));
+        last = op.end;
+        continue;
+      }
       pieces.push(part.data.subarray(last, op.start), rebuild(op, byOp.get(idx)));
       last = op.end;
     }

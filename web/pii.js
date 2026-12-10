@@ -750,6 +750,14 @@ const PDFSwapPII = (() => {
       const toks = folderName(name);
       if (toks) for (const f of files) addPhrase(name, toks, f, "client folder name", null);
     }
+    // handwriting found by where it sits (under a Name, Organization or Phone # header): each
+    // place is an item of its own, ticked unless it is an organization, whatever the readers read
+    for (const prof of profiles) for (const block of prof.blocks) for (const c of block.hands || []) {
+      const it = addItem(items, "hand:" + c.token, "hand", c.token, c.token, "handwriting under a " + c.header + " header", true);
+      it.files.add(prof.path); it.sightings = (it.sightings || 0) + 1;
+      it.hand = { kind: c.kind, len: c.len, how: "simulate" };
+      it.context = "Handwriting the readers cannot be trusted with: found under the " + c.header + " header.";
+    }
     profiles.forEach((prof, pi) => {
       const file = prof.path;
       prof.blocks.forEach((block, bi) => {
@@ -956,7 +964,7 @@ const PDFSwapPII = (() => {
         break;
       }
       case "street": case "unit": case "email": for (const f of new Set([...it.variants, it.display, it.display.toUpperCase()])) add(f, copyCase(f, rep)); break;
-      case "custom": case "acct": case "dob": case "iddate": add(it.display, rep); break;
+      case "custom": case "acct": case "dob": case "iddate": case "hand": add(it.display, rep); break;
       case "idnum": {
         // the number as printed, and run together (a form keeps it without its spaces or dashes)
         add(it.display, rep);
@@ -977,6 +985,7 @@ const PDFSwapPII = (() => {
       it.ctx = new Map(); it.count = 0;
       for (const f of formsFor(it, it.display).keys()) rows.push({ id: rows.length, find: f, replace: f, item: it });
     }
+    // (handwriting is counted where it was found, not in any text)
     const prepared = E().prepareRows(rows);
     for (const prof of profiles) for (const part of prof.parts) {
       for (const [s, e, row] of E().findMatches(part.text, prepared)) {
@@ -991,7 +1000,9 @@ const PDFSwapPII = (() => {
         }
       }
     }
+    handCounts(items);
   }
+  function handCounts(items) { for (const it of items.values()) if (it.kind === "hand") it.count = it.sightings || 1; }
   function fontAt(runs, j) { let id = -1; for (let k = 0; k < runs.length; k += 2) { if (runs[k] > j) break; id = runs[k + 1]; } return id; }
 
   /** How well a stand-in fits everywhere the item is printed: null when some font that prints
@@ -1107,6 +1118,27 @@ const PDFSwapPII = (() => {
     const male = it.gender < 0 || (!it.gender && (MALE_SET.has(lower) || (!known && /o$/.test(lower))));
     const firsts = female ? FEMALE_BY : male ? MALE_BY : FIRST_BY;
     return firstish ? wordFor(it, [firsts, FIRST_BY], used) : wordFor(it, [LAST_BY], used, surnames(w.length));
+  }
+  /** A stand-in for handwriting nobody could read: about as many characters as the cell holds,
+   * a real-looking name, phone number or business of that length. */
+  function handStandIn({ kind, len }, used) {
+    const L = Math.max(3, len || 8);
+    // a word of about n letters, never longer (a longer one would crowd the column)
+    const near = (by, n) => { for (const d of [0, -1, 1, -2, -3, 2]) { const pool = (by.get(n + d) || []).slice(0, 300).filter((c) => !used.has(c.toUpperCase()) && !TAKEN.has(c.toUpperCase())); if (pool.length) return pick(pool); } return null; };
+    const person = () => {
+      // first and last name about L characters together, the last a little longer
+      const total = Math.max(6, L), f = Math.max(3, Math.round((total - 1) * 0.45));
+      return (near(FIRST_BY, f) || "Dana") + " " + (near(LAST_BY, Math.max(3, total - 1 - f)) || "Marsh");
+    };
+    switch (kind) {
+      case "phone": { const area = ["206", "312", "415", "480", "502", "602", "614", "704", "816", "919"][rand(10)], ex = () => { for (;;) { const e = String(2 + rand(8)) + digits(2); if (e !== "555" && !/^.11$/.test(e)) return e; } };
+        return L <= 9 ? ex() + "-" + digits(4) : "(" + area + ") " + ex() + "-" + digits(4); }
+      case "organization": if (L <= 4) { const caps = "BCDFGHJKLMNPRSTVWZ"; return Array.from({ length: Math.max(2, L) }, () => caps[rand(caps.length)]).join(""); }
+        return L > 12 ? (near(BUSINESS_BY, L - 6) || near(STREET_BY, L - 6) || "Harbor") + " Group" : (near(BUSINESS_BY, L) || near(STREET_BY, L) || "Harbor");
+      case "email": return (near(FIRST_BY, 5) || "dana").toLowerCase() + "@" + (near(STREET_BY, Math.max(4, L - 12)) || "harbor").toLowerCase() + ".com";
+      case "address": return (100 + rand(8900)) + " " + (near(STREET_BY, Math.max(4, L - 8)) || "Maple") + " St";
+      default: return person();
+    }
   }
   const businessFor = (it, used) => wordFor(it, [BUSINESS_BY, STREET_BY], used, surnames(it.display.length));
 
@@ -1310,6 +1342,7 @@ const PDFSwapPII = (() => {
       give(it, chooseMade(it, () => fromDigits(it.display, area + exchange() + digits(4)))
         || chooseMade(it, () => fromDigits(it.display, area + dgNZ() + digits(6))));
     }
+    for (const it of todo("hand")) { give(it, handStandIn(it.hand || { kind: "name", len: 10 }, used)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
     for (const it of todo("unit")) give(it, chooseMade(it, () => it.display.replace(/\d+/g, (n) => randomDigitsLike(n))));
     for (const it of todo("street")) { give(it, chooseMade(it, () => streetLike(it.display), 200)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
     for (const it of todo("ssn4")) {
@@ -1431,9 +1464,9 @@ const PDFSwapPII = (() => {
   // ---------------------------------------------------------------- rows for the engine
   function allRows(items, phrases, custom = []) {
     const rows = [], seen = new Set();
-    const push = (find, replace, label) => {
+    const push = (find, replace, label, extra) => {
       if (!find || !replace || find === replace || seen.has(find)) return;
-      seen.add(find); rows.push({ id: rows.length + 1, find, replace, label });
+      seen.add(find); rows.push({ id: rows.length + 1, find, replace, label, ...(extra || {}) });
     };
     for (const c of custom) push(c.find, c.replace, "your swap");
     const nameMap = new Map();
@@ -1453,6 +1486,11 @@ const PDFSwapPII = (() => {
         for (const sep of [", ", ",", " ", ",  ", "  "]) push(f + sep + city.state, r + sep + (moved ? st.replacement : city.state), "city");
     }
     for (const it of items.values()) {
+      if (it.kind === "hand") {
+        // simulated in a handwriting face, or erased (then the stand-in is only a name for the row)
+        if (it.checked) push(it.display, it.hand && it.hand.how === "erase" ? "[erased]" : it.replacement, "handwriting", { hand: { how: it.hand && it.hand.how === "erase" ? "erase" : "simulate", kind: it.hand && it.hand.kind } });
+        continue;
+      }
       if (!it.checked || !it.replacement || it.kind === "state" || it.kind === "city") continue;
       if (WORDISH.has(it.kind)) nameMap.set(it.display.toUpperCase(), it.replacement);
       // a business's first word in small letters is an everyday word, but not in its web address

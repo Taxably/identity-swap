@@ -66,7 +66,10 @@ DL_WASM = ("onnxruntime-web/dist/ort-wasm-simd-threaded.wasm", "71aef04959c5c1b6
 DL_DET = ("ch_PP-OCRv5_mobile_det.onnx", "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae")
 DL_REC = ("en_PP-OCRv5_rec_mobile_infer.onnx", "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8")
 DL_KEYS = ("ppocrv5_en_dict.txt", "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6")
-APP = ["data.js", "places.js", "names.js", "engine.js", "pii.js", "faces.js", "docling.js", "ocr.js", "pictures.js", "office.js", "folder.js", "check.js", "ui.js", "hush.js", "attach.js", "hushui.js"]
+# the handwriting face that writes a stand-in over handwriting (Kalam, SIL OFL 1.1), kept in this repository
+HAND_FONT = ("fonts/Kalam-Regular.ttf", "57cecb63d4608019371954274ae1d8c397764debd5b19d4a33c1efa4dc923c0b")
+HAND_LICENCE = ("fonts/Kalam-OFL.txt", "f62ef357d3a1c3d27edd35a6e1ba350e8a8d13499797964eeadefbf0b3b15d1f")
+APP = ["data.js", "places.js", "names.js", "engine.js", "pii.js", "faces.js", "docling.js", "hand.js", "ocr.js", "pictures.js", "office.js", "folder.js", "check.js", "ui.js", "hush.js", "attach.js", "hushui.js"]
 
 
 def read_pinned(libs: str, rel: str, digest: str, binary: bool = False):
@@ -77,6 +80,17 @@ def read_pinned(libs: str, rel: str, digest: str, binary: bool = False):
     if got != digest:
         raise SystemExit("%s is not the pinned file (sha256 %s, expected %s)" % (rel, got, digest))
     return data if binary else data.decode("utf-8")
+
+
+def hand_font() -> str:
+    """Kalam, checked against its pinned SHA-256, gzipped (no name or time) and base64."""
+    return base64.b64encode(gzip.compress(read_pinned(HERE, *HAND_FONT, binary=True), 9, mtime=0)).decode("ascii")
+
+
+def hand_notice() -> str:
+    text = read_pinned(HERE, *HAND_LICENCE)
+    return ("==== Kalam Regular (the handwriting face stand-ins are written in over handwriting; Copyright (c) 2014, Indian Type "
+            "Foundry, SIL Open Font License 1.1; carried unmodified, gzipped) ====\n" + text).replace("-->", "-- >")
 
 
 def inline(js: str) -> str:
@@ -128,10 +142,11 @@ def main() -> int:
     dist = importlib.metadata.distribution("pdfminer.six")
     lic = next(f for f in dist.files if "LICENSE" in str(f).upper())
     notices.append("==== pdfminer.six (encoding tables and font widths in data.js) ====\n" + lic.read_text())
+    notices.append(hand_notice())
     page = (page.replace("/*@@LIBS@@*/", libs).replace("/*@@WORKER@@*/", worker)
             .replace("/*@@OCRCORE@@*/", ocr_core).replace("/*@@OCRWASM@@*/", ocr_wasm).replace("/*@@OCRMODEL@@*/", ocr_model)
             .replace("/*@@DLORT@@*/", dl_ort).replace("/*@@DLGLUE@@*/", dl_glue).replace("/*@@DLWASM@@*/", dl_wasm).replace("/*@@DLDET@@*/", dl_det)
-            .replace("/*@@DLREC@@*/", dl_rec).replace("/*@@DLKEYS@@*/", dl_keys)
+            .replace("/*@@HANDFONT@@*/", hand_font()).replace("/*@@DLREC@@*/", dl_rec).replace("/*@@DLKEYS@@*/", dl_keys)
             .replace("/*@@APP@@*/", inline("\n".join(app)))
             .replace("/*@@NOTICES@@*/", "\n\n".join(notices).replace("-->", "-- >")))
     with open(args.out, "w", encoding="utf-8", newline="\n") as fh:

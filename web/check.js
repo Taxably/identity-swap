@@ -55,7 +55,12 @@ const PDFSwapCheck = (() => {
         if (want !== got) {
           // which kind of difference, never the text itself
           const flat = (t) => t.replace(/\s+/g, "");
-          textBad.push("page " + (p + 1) + (flat(want) === flat(got) ? " (only where a space falls)" : " (characters differ)"));
+          // where, and only the shape of it (letters as a or A, figures as 9), never the text itself
+          let at = 0;
+          while (at < want.length && want[at] === got[at]) at++;
+          const shape = (t) => t.replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9").replace(/\n/g, "/");
+          const hint = " near '" + shape(want.slice(Math.max(0, at - 12), at + 12)) + "' planned, '" + shape(got.slice(Math.max(0, at - 12), at + 12)) + "' written";
+          textBad.push("page " + (p + 1) + (flat(want) === flat(got) ? " (only where a space falls" : " (characters differ") + hint + ")");
         }
         const [ra, rb] = [await render(pa), await render(pb)];
         const w = ra.canvas.width, h = ra.canvas.height;

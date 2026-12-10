@@ -130,11 +130,13 @@ code.rules { display: block; font-family: var(--mono); font-size: 12px; backgrou
 
   <div id="swapMode">
   <section class="card" id="step1">
-    <div class="step"><div class="num">1</div><div><h2>Choose the client folder</h2><p class="sub">Every file is read in this tab: PDFs, spreadsheets, Word and PowerPoint files, text files, zip archives, scans and photos. A 3 GB folder is fine.</p></div></div>
+    <div class="step"><div class="num">1</div><div><h2>Choose the client folder or files</h2><p class="sub">Every file is read in this tab: PDFs, spreadsheets, Word and PowerPoint files, text files, zip archives, scans and photos. A 3 GB folder is fine.</p></div></div>
     <div class="drop" id="drop">
       <button id="pick" type="button">Choose folder</button>
+      <button id="pickFilesBtn" type="button" class="secondary">Choose files</button>
       <input id="pickInput" type="file" webkitdirectory multiple hidden>
-      <p>or drag the folder here</p>
+      <input id="pickFiles" type="file" multiple hidden accept=".pdf,.docx,.docm,.dotx,.xlsx,.xlsm,.xltx,.xls,.xlsb,.ods,.numbers,.pptx,.pptm,.potx,.ppsx,.txt,.csv,.eml,.md,.zip,.jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.bmp,.gif,application/pdf,text/plain,text/csv,image/*">
+      <p>or drag files or a folder anywhere on this page</p>
     </div>
     <div id="readOut"></div>
   </section>
@@ -239,6 +241,7 @@ code.rules { display: block; font-family: var(--mono); font-size: 12px; backgrou
 <script type="text/plain" id="dl-det">/*@@DLDET@@*/</script>
 <script type="text/plain" id="dl-rec">/*@@DLREC@@*/</script>
 <script type="text/plain" id="dl-keys">/*@@DLKEYS@@*/</script>
+<script type="text/plain" id="hand-font">/*@@HANDFONT@@*/</script>
 <script>
 /*@@APP@@*/
 </script>

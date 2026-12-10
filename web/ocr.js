@@ -450,7 +450,10 @@ const PDFSwapOCR = (() => {
     });
     if (!runs.length) runs.push(0, -1);
     const text = lines.map((l) => l.text);
-    return { part: { text: text.join("\n"), runs, where, page }, block: { lines: text, where, page } };
+    // handwriting found under a printed column header goes beside the lines as tokens of its own,
+    // which the review table lists (the readers cannot read it, so it has no text to search)
+    const hands = (res.hands || []).map((c) => ({ token: c.token, kind: c.kind, header: c.header, len: c.len }));
+    return { part: { text: text.join("\n"), runs, where, page }, block: { lines: text, where, page, hands } };
   }
 
   // ---------------------------------------------------------------- finding the values in it
@@ -1337,7 +1340,7 @@ const PDFSwapOCR = (() => {
     // every painted word is read on its own (the words it stands among were not painted, and are
     // not this check's); a c, o, s, v, w, x or z looks the same in both cases, so its case is not
     const asks = [];
-    for (const ed of edits) for (const wd of ed.words || [{ text: ed.text, box: ed.span }]) {
+    for (const ed of edits) if (!ed.hand) for (const wd of ed.words || [{ text: ed.text, box: ed.span }]) {
       const b = ed.boxes.reduce((u, x) => (Math.min(u[3], x[3]) > Math.max(u[1], x[1]) && Math.min(u[2], x[2]) > Math.max(u[0], x[0]) ? [Math.min(u[0], x[0]), Math.min(u[1], x[1]), Math.max(u[2], x[2]), Math.max(u[3], x[3])] : u), wd.box);
       asks.push({ ed, text: wd.text, rect: pad(b) });
     }
@@ -1735,6 +1738,20 @@ const PDFSwapOCR = (() => {
     return label + ": " + n + (n === 1 ? " place holds" : " places hold") + " writing that could not be read (handwriting, a signature or a stamp)";
   }
 
+  /** Handwriting under printed column headers (Name, Organization, Phone #): its cells, each
+   * with a token that stands for it in the review table, whatever the readers made of the ink. */
+  function markHands(up, res, dpi, tag) {
+    const Hd = globalThis.PDFSwapHand;
+    if (!Hd || res.notText || !Hd.headers(res)) return;
+    const prep = prepare(toGray(up.data, up.w * up.h), up.w, up.h, dpi);
+    res.hands = Hd.find(res, up, prep, dpi);
+    for (const c of res.hands) c.token = "[Handwritten " + c.header + " " + c.n + ", " + tag + "]";
+    // what the reader flagged as unreadable writing inside a cell is the cell's: not twice
+    const inside = (b) => res.hands.some((c) => Math.min(b[2], c.box[2]) > Math.max(b[0], c.box[0]) && Math.min(b[3], c.box[3]) > Math.max(b[1], c.box[1]));
+    res.marks = res.marks.filter((m) => !inside(m.box));
+  }
+  const tagOf = (name, key) => { let h = 2166136261; for (const ch of String(key)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return name + " #" + h.toString(16).slice(0, 4); };
+
   /** A picture read the way up its text runs: as it sits first, and when that reads poorly
    * (a page fed in upside down, a photo taken sideways), turned each other way, keeping the turn
    * that reads best. m is how the picture sits on the screen to begin with. */
@@ -1828,7 +1845,9 @@ const PDFSwapOCR = (() => {
       const dpi = Math.max(100, Math.min(600, meta.xres > 50 && meta.unit !== 3 ? meta.xres : meta.xres > 20 && meta.unit === 3 ? meta.xres * 2.54 : img.w / 8.5));
       const { res, m } = await readUpright(svc, img, [1, 0, 0, 1], dpi);
       if (res.notText) continue;
-      cardCheck(svc, orient(img, m), res);
+      const upright = orient(img, m);
+      cardCheck(svc, upright, res);
+      markHands(upright, res, dpi, tagOf((path.split("/").pop() || path) + (dec.pages.length > 1 ? " p" + (p + 1) : ""), path));
       symbols += res.lines.reduce((n, l) => n + l.words.reduce((k, wd) => k + wd.syms.length, 0), 0);
       pictures.push({ key: path + "#" + p, res, dpi, m, page: p });
     }
@@ -1863,7 +1882,9 @@ const PDFSwapOCR = (() => {
         const { res, m } = await readUpright(svc, px, placed.m, placed.dpi);
         const dpi = placed.dpi;
         if (res.notText) continue;
-        cardCheck(svc, orient(px, m), res);
+        const upright = orient(px, m);
+        cardCheck(svc, upright, res);
+        markHands(upright, res, dpi, tagOf("page " + (first.page + 1), pic.ref.tag + ":" + bytes.length));
         symbols += res.lines.reduce((n, l) => n + l.words.reduce((k, wd) => k + wd.syms.length, 0), 0);
         pictures.push({ key: pic.ref.tag, res, dpi, m, page: first.page, pages: [...new Set(pic.draws.map((d) => d.page))], inset: pic.area < 0.4 });
       }
@@ -1900,9 +1921,29 @@ const PDFSwapOCR = (() => {
     // a faint copy with words printed over it keeps the words; only the photo goes
     const inPhoto = (b) => portraits.some((p) => !p.under && Math.min(p[2], b[2]) > Math.max(p[0], b[0]) && Math.min(p[3], b[3]) > Math.max(p[1], b[1]));
     const marks = unread(res).filter((b) => !inPhoto(b));
-    if (!found.length && !portraits.length && !wipe.length && !(svc.marks === "erase" && marks.length)) return { found, edits: [], problems: [], unchanged: true, marks, portraits, photoMissing, wiped: [] };
+    // handwritten cells whose token the review chose to swap (a row of the map names it)
+    const handRows = new Map(rows.map((r) => [r.find, r]));
+    // a value the readers did read and the rows found is painted by the lettering path, not twice
+    const foundBoxes = found.flatMap((o) => { const L = res.lines[o.line.li], out = []; for (let k = o.s; k < o.e; k++) { const q = o.line.syms[o.line.map[k]]; if (q) out.push(L.words[q.wi].syms[q.si].box); } return out; });
+    const covered = (b) => foundBoxes.some((f) => Math.min(f[2], b[2]) > Math.max(f[0], b[0]) && Math.min(f[3], b[3]) > Math.max(f[1], b[1]));
+    const hands = (res.hands || []).filter((c) => handRows.has(c.token) && !covered(c.box));
+    if (!found.length && !portraits.length && !wipe.length && !hands.length && !(svc.marks === "erase" && marks.length)) return { found, edits: [], problems: [], unchanged: true, marks, portraits, photoMissing, wiped: [] };
     for (const b of portraits) F.paint(img, b, { bilevel, under: !!b.under, faint: !!b.faint });
     const { edits, problems } = paint(img, res, found, { dpi: pic.dpi, bilevel, fontFirst, cover, renderGlyph: svc.renderer ? svc.renderer(img, img.prep) : null });
+    // handwriting: its ink off the paper, a stand-in written in the same hand (or nothing, where
+    // the review chose to erase). No read-back is asked of it: the readers cannot read a hand,
+    // and a stand-in they cannot read is not a failure. It is held to this instead: no ink of
+    // the original left in its box, and no pixel changed outside it.
+    const handDone = [];
+    if (hands.length) {
+      const Hd = globalThis.PDFSwapHand, ready = svc.handFont ? await svc.handFont() : false, hr = seeded(img.w * 17 + img.h);
+      for (const c of hands) {
+        const row = handRows.get(c.token), how = row.hand && row.hand.how === "erase" ? "erase" : "simulate";
+        const got = Hd.paint(img, img.prep, c, row.replace, { erase, rand: hr, how: ready ? how : "erase" });
+        edits.push({ occ: { row, fuzzy: false }, boxes: [got.box], hand: true, words: [], simulated: got.drawn });
+        handDone.push({ c, got, row });
+      }
+    }
     // a word the read-back still found an original value in, which the first read did not:
     // blanked like a value that could not be drawn
     const wiped = [];
@@ -1912,7 +1953,7 @@ const PDFSwapOCR = (() => {
     }
     if (bilevel && wiped.length) for (let i = 0; i < img.data.length; i += 4) { const v = (img.data[i] * 77 + img.data[i + 1] * 150 + img.data[i + 2] * 29) >> 8 < 128 ? 0 : 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; }
     const erased = svc.marks === "erase" && marks.length ? eraseWriting(img, img.prep, res, marks, edits.flatMap((ed) => ed.boxes).concat(portraits, wiped), pic.dpi, seeded(7)) : [];
-    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped };
+    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped, handDone };
   }
   /** What to try next on a picture whose painting did not pass: the values that did not read
    * back drawn in the matching font (where there is one to draw with), then every value that
@@ -1971,6 +2012,10 @@ const PDFSwapOCR = (() => {
         output = unorient(done.img, m);
         const back = lossy ? orient((await decodePages(svc, (await encodePages(svc, [output], dec, quality)).bytes, dec.kind === "heic" ? "x.jpg" : path)).pages[0], m) : done.img;
         pageChecks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped) });
+        if (done.handDone && done.handDone.length) {
+          const stuck = done.handDone.filter((d) => d.got.leftInk > 0);
+          pageChecks.push({ name: "handwriting erased", passed: !stuck.length, detail: stuck.length ? stuck.length + " handwritten places still hold ink of the original" : "" });
+        }
         const next = retry(svc, done, pageChecks, { fontFirst, cover });
         if (!next) break;
         ({ fontFirst, cover, wipe } = next);
@@ -1988,6 +2033,10 @@ const PDFSwapOCR = (() => {
       for (const ed of done.edits) occurrences.push(occurrence(ed.occ, pic.page, label, pageOk, why, ed.boxes.map((b) => [pic.page, boxBack(b, m, raw.w, raw.h)])));
       for (const pr of done.problems) occurrences.push(occurrence(pr.occ, pic.page, label, false, pr.why));
       problems += done.problems.length;
+      if (done.handDone && done.handDone.length) {
+        const sim = done.handDone.filter((d) => d.got.drawn).length, gone = done.handDone.length - sim;
+        warnings.push(label + ": " + done.handDone.length + " handwritten " + (done.handDone.length === 1 ? "place" : "places") + " swapped (" + (sim ? sim + " written again in a handwriting face" : "") + (sim && gone ? ", " : "") + (gone ? gone + " erased" : "") + ")");
+      }
       if (done.erased.length) warnings.push(label + ": " + done.erased.length + (done.erased.length === 1 ? " place" : " places") + " of writing that could not be read erased");
       else if (note) warnings.push(note);
       erasedAll += done.erased.length;
@@ -2215,7 +2264,7 @@ const PDFSwapOCR = (() => {
   }
 
   return { isIdCard, printedWords, photoSaid, toGray, resize, paper, flatten, lineMask, prepare, readPage, readJob, workerMain, SHARED, pool, pageText, profileParts, findOnPage, paint, verify, jpegQuality, bank, lineMetrics, refine, service,
-    mimeOf, unread, pictureNote, readPictureFile, readPdfPictures, paintPictureFile, paintPdfPictures,
+    mimeOf, unread, pictureNote, markHands, erase, readPictureFile, readPdfPictures, paintPictureFile, paintPdfPictures,
     orient, unorient, boxBack, placement, browserReader, renderPdf, readDrawnPages, checkDrawnPages, flattenPages, knownWords, unexplainedInk, decodeFile, encodeFile, deflate, glyphRenderer, pagePictures, pixelsOf };
 })();
 globalThis.PDFSwapOCR = PDFSwapOCR;
