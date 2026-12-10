@@ -12,7 +12,7 @@
  * city becomes a real city of the same length in the same state, and its ZIP a real ZIP of that
  * city (US ZIP table, places.js); a street keeps its number of digits, direction and kind (St,
  * Ave, Calle) and takes a real street name; an SSN or EIN stays valid in form; a phone keeps its
- * area code and takes a 555-01xx number; a business keeps what kind of business it is
+ * area code and takes an ordinary number of its own; a business keeps what kind of business it is
  * ("Consulting LLC") and changes its own name. Every stand-in uses only characters the PDF's own
  * fonts carry where it is printed, and fits the width it is printed in. One value gets one
  * stand-in across every file, folder and file name.
@@ -574,9 +574,33 @@ const PDFSwapPII = (() => {
     return { everyday, folder, family, known, plausible };
   }
 
-  const ACCOUNT = /\b(?:account|acct)\.?\s*(?:number|no\.?|#)?\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
+  const ACCOUNT = /\b(?:(?:account|acct)\.?\s*(?:number|no\.?|#)?|(?:escrow|loan|policy|order|file|case|claim|member|customer|reference|confirmation|invoice|certificate|permit|parcel)\.?\s*(?:number|no\.?|#))\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
   const ACCOUNT_LABEL = /\b(?:account|acct)\.?\s*(?:number|no\.?|#)\s*:?\s*$/i;
   const ACCOUNT_VALUE = /^\s*([A-Z0-9][A-Z0-9-]{3,})\s*$/i;
+  const JOB_TITLE = /^\s*(?:\S+\s+){0,3}(?:officer|manager|director|agent|president|attorney|notary|representative|specialist|coordinator|closer|processor|underwriter|associate|administrator|assistant|partner|principal|broker|counsel|cpa|ea|vice president)\s*$/i;
+  const SIGN_OFF = /^(?:sincerely|regards|best regards|kind regards|respectfully|yours truly|very truly yours|cordially|thank you|warmly|best)[,.!]?\s*$/i;
+  /** Two to four capitalized words (and initials) read as a person's name by where the line sits:
+   * no digit, no form or business word, no word that is a place's kind or a job. */
+  const FORMISH = /^(?:joint|overpayment|proprietor|sole|owner|filing|return|status|spouse|single|married|head|household|qualifying|widow|dependent|income|wages|total|amount|schedule|worksheet|statement|summary|agent|escrow|title|premier)$/i;
+  function positionalName(str) {
+    const t = str.replace(/\s+/g, " ").trim().replace(HONORIFIC, "");
+    if (!t || t.length > 60 || /[\d@:;]/.test(t) || INSTITUTION.test(t) || new RegExp(BUSINESS.source).test(t + " ")) return null;
+    const words = t.match(/[\p{L}][\p{L}'’.-]*/gu) || [];
+    if (words.length < 2 || words.length > 4 || words.join(" ").length + (t.match(/,/g) || []).length < t.replace(/\s/g, "").length - 2) return null;
+    if (/,/.test(t)) return null;
+    const real = [];
+    for (const w of words) {
+      const bare = w.replace(/\.$/, "");
+      if (!/^\p{Lu}/u.test(bare)) { if (PARTICLES.has(bare)) continue; return null; }
+      if (bare.length === 1) continue;
+      if (LABEL_WORDS.has(stem(bare)) || GENERIC_BUSINESS.has(bare.toLowerCase()) || (bare.length === 2 && STATES.has(bare)) || !/^[\p{L}][\p{L}'’-]*[\p{L}]$/u.test(bare)) return null;
+      real.push(bare);
+    }
+    // a stray piece of the signature above ("Sa" before the name) is not part of it
+    while (real.length >= 3 && real[0].length <= 2) real.shift();
+    if (real.length < 2 || JOB_TITLE.test(t)) return null;
+    return real.map((w, k) => ({ t: w, role: k === real.length - 1 ? "last" : k === 0 ? "first" : "middle" }));
+  }
   function detectInText(items, text, file, source, prev, prevLine, idCard = false) {
     const personal = !INSTITUTION.test(prev || "");
     // a licence or ID number: shaped like one (5 to 24 letters and digits, mostly digits or a
@@ -634,7 +658,7 @@ const PDFSwapPII = (() => {
       if (/1[-\s.]\s*$/.test(text.slice(0, m.index))) continue;
       addItem(items, "phone:" + area + m[3] + m[4], "phone", m[0], m[0], source, !TOLL_FREE.has(area)).files.add(file);
     }
-    for (m of text.matchAll(RX.email)) addItem(items, "email:" + m[0].toLowerCase(), "email", m[0], m[0], source, !GENERIC_EMAIL.test(m[0].split("@")[0])).files.add(file);
+    for (m of text.matchAll(RX.email)) addItem(items, "email:" + m[0].toLowerCase(), "email", m[0], m[0], source, true).files.add(file);
     // City, ST 12345: an address when the ZIP is a real ZIP of that state or the words before the
     // state code end in a real city there; the city is that longest real run of words
     const addCity = (printed, st) => {
@@ -786,6 +810,28 @@ const PDFSwapPII = (() => {
               const toks = personPhrase(above, ev, false);
               if (!toks) break;
               addPhrase(above, toks, file, "name above an address", pi + ":" + bi + ":" + k);
+            }
+          }
+          // a name set where a letter sets one: above a street address (the recipient), or in a
+          // signature block (after "Sincerely," or above a job title, and "for <Name>" beside it).
+          // The place is the evidence, so a first name that is also a state ("Virginia") or a name
+          // no table holds is still the person's.
+          {
+            // the longest run of capitalized words: a signature's scribble read as a stray letter or
+            // two beside the name, or a "for" before it, is not part of it
+            const runsOf = line.match(/(?:\p{Lu}[\p{L}'’-]+\.?(?:\s+(?:\p{Lu}[\p{L}'’-]+|\p{Lu}\.?(?![\p{L}])))*)/gu) || [];
+            const seg = runsOf.sort((x, y) => y.length - x.length)[0] || line.trim();
+            const toks = positionalName(seg);
+            if (toks && toks.every((k) => ev.plausible(k.t) && !FORMISH.test(k.t))) {
+              const next = block.lines[li + 1] || "", before = block.lines[li - 1] || "";
+              const above = ADDRESS_LINE.test(next) || (block.lines[li + 2] && ADDRESS_LINE.test(block.lines[li + 2]) && !/\d/.test(next));
+              // a title below it, or below a "for <Name>" line that sits between
+              // (a title within three lines below, through short lines only, or a sign-off just above)
+              const ahead = [1, 2, 3].map((k) => block.lines[li + k] || "");
+              let titled = false;
+              for (const l2 of ahead) { if (JOB_TITLE.test(l2)) { titled = true; break; } if (l2.trim().split(/\s+/).length > 6 || ADDRESS_LINE.test(l2)) break; }
+              const signed = titled || SIGN_OFF.test(before.trim());
+              if (above || signed) addPhrase(seg, toks, file, above ? "name above an address" : "signature block", lineKey);
             }
           }
           if (block.where === "form field value" && block.lines.length === 1) {
@@ -1037,9 +1083,13 @@ const PDFSwapPII = (() => {
   function nameFor(it, used) {
     if (it.display.length === 1) {
       // another letter, and not another initial of the folder's (two initials never trade places)
-      const letters = "ABCDEFGHJKLMNPRSTW".split("").filter((c) => c !== it.display.toUpperCase());
+      // and of about the letter's own width: an S that becomes a W is half as wide again and runs
+      // over the spaces either side of it
+      const WIDTH = { A: 67, B: 67, C: 72, D: 72, E: 67, F: 61, G: 78, H: 72, I: 28, J: 50, K: 67, L: 56, M: 83, N: 72, O: 78, P: 67, R: 72, S: 67, T: 61, U: 72, V: 67, Z: 61 };
+      const own = WIDTH[it.display.toUpperCase()] || 67;
+      const letters = "ABCDEFGHJKLMNPRSTUZ".split("").filter((c) => c !== it.display.toUpperCase() && Math.abs(WIDTH[c] - own) <= 8);
       const free = letters.filter((c) => !TAKEN.has(c));
-      return copyCase(it.display, pick(free.length ? free : letters));
+      return copyCase(it.display, pick(free.length ? free : letters.length ? letters : ["R"]));
     }
     const w = it.display, roles = it.folderRoles && it.folderRoles.size ? it.folderRoles : it.roles || new Set();
     // a middle name is a first name; a surname list only for a word only ever seen as a surname
@@ -1254,7 +1304,10 @@ const PDFSwapPII = (() => {
     for (const it of todo("zip")) giveOrKeep(it, zipFor(items, it));
     for (const it of todo("phone")) {
       const area = it.display.replace(/\D/g, "").slice(0, 3);
-      give(it, chooseMade(it, () => fromDigits(it.display, area + "55501" + digits(2)))
+      // an ordinary number in the same area code: exchange 200 to 999, never 555 (the fictional
+      // range reads as a stand-in at a glance) and never a service code (211, 311 ... 911)
+      const exchange = () => { for (;;) { const ex = String(2 + rand(8)) + digits(2); if (ex !== "555" && !/^.11$/.test(ex)) return ex; } };
+      give(it, chooseMade(it, () => fromDigits(it.display, area + exchange() + digits(4)))
         || chooseMade(it, () => fromDigits(it.display, area + dgNZ() + digits(6))));
     }
     for (const it of todo("unit")) give(it, chooseMade(it, () => it.display.replace(/\d+/g, (n) => randomDigitsLike(n))));
@@ -1336,7 +1389,18 @@ const PDFSwapPII = (() => {
         for (const [w, rep] of words) neu = neu.replace(new RegExp(w, "gi"), (m) => { hit = true; return copyCase(m, rep); });
         return hit ? neu : all ? pseudo(run) : run;
       });
-      give(it, runs(local, true).replace(/\d/g, () => String(rand(10))) + "@" + runs(domain, false));
+      // a mailbox like billing@ or info@ is the company's own word and stays; the company's domain
+      // is made up like any other business name, unless it is a mail provider's
+      const MAIL = /^(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|icloud|me|mac|aol|comcast|verizon|att|sbcglobal|cox|protonmail|proton|gmx|zoho|mail)$/i;
+      const labels = runs(domain, false).split(".");
+      if (labels.join(".").toLowerCase() === domain.toLowerCase() && labels.length >= 2 && !MAIL.test(labels[labels.length - 2])) {
+        // a word a company could be called: a street or a surname of the same length, kept with any
+        // kind word the domain ends in ("vet"), else a made-up one
+        const old = labels[labels.length - 2], kind = /(?:vet|law|cpa|tax|dental|realty|homes|group|llc|inc|co|bank|care|health|medical|clinic|legal|insurance|title|escrow)$/i.exec(old);
+        const stem = kind ? old.slice(0, -kind[0].length) : old, pool = (STREET_BY.get(stem.length) || LAST_BY.get(stem.length) || []).filter((w) => /^[a-z]+$/i.test(w));
+        labels[labels.length - 2] = (pool.length ? pick(pool).toLowerCase() : pseudo(stem)) + (kind ? kind[0] : "");
+      }
+      give(it, (GENERIC_EMAIL.test(local) ? local : runs(local, true).replace(/\d/g, () => String(rand(10)))) + "@" + labels.join("."));
     }
     return items;
   }

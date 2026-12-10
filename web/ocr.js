@@ -754,6 +754,32 @@ const PDFSwapOCR = (() => {
     }
     return { w: gw, h: gh, alpha, base: baselineAt(wd, (x0 + x1) / 2) - by0, cap: lineMetrics(res)[ref.li].cap };
   }
+  /** How far a line of text is turned on the picture, in radians (a baseline running down to the
+   * right is positive): the median of its words' own baselines. Zero for a line with none. */
+  function lineAngle(res, li) {
+    const cache = res._angle || (res._angle = []);
+    if (li in cache) return cache[li];
+    const a = [];
+    for (const wd of res.lines[li].words) if (wd.base && wd.base[2] - wd.base[0] > 12) a.push(Math.atan2(wd.base[3] - wd.base[1], wd.base[2] - wd.base[0]));
+    a.sort((x, y) => x - y);
+    return (cache[li] = a.length ? a[a.length >> 1] : 0);
+  }
+  /** A letter turned by `d` radians about the middle of its baseline, as large as it was across
+   * (a degree or two moves its sides less than a pixel) and taller by what the turn needs. */
+  function turnGlyph(g, d) {
+    if (!g || Math.abs(d) < 0.004) return g;
+    const pad = Math.ceil((g.w * Math.abs(Math.sin(d))) / 2) + 1, nh = g.h + 2 * pad, a = new Float32Array(g.w * nh);
+    const px = g.w / 2, py = g.base + pad, c = Math.cos(d), sn = Math.sin(d);
+    for (let y = 0; y < nh; y++) for (let x = 0; x < g.w; x++) {
+      const dx = x + 0.5 - px, dy = y + 0.5 - py;
+      const sx = px + c * dx + sn * dy - 0.5, sy = py - pad - sn * dx + c * dy - 0.5;
+      if (sx < -1 || sy < -1 || sx > g.w || sy > g.h) continue;
+      const x0 = Math.floor(sx), y0 = Math.floor(sy), tx = sx - x0, ty = sy - y0;
+      const at = (xx, yy) => (xx < 0 || yy < 0 || xx >= g.w || yy >= g.h ? 0 : g.alpha[yy * g.w + xx]);
+      a[y * g.w + x] = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+    }
+    return { ...g, h: nh, alpha: a, base: g.base + pad };
+  }
   function scaleGlyph(g, s) {
     if (Math.abs(s - 1) < 0.03) return g;
     const nw = Math.max(1, Math.round(g.w * s)), nh = Math.max(1, Math.round(g.h * s)), a = new Float32Array(nw * nh);
@@ -808,13 +834,44 @@ const PDFSwapOCR = (() => {
     for (let x = x0; x < x1; x++) { tops.push(sample(x, y0, -1)); bots.push(sample(x, y1 - 1, 1)); }
     const smooth = (arr, k) => { const out = []; for (let i = 0; i < arr.length; i++) { const c = [0, 0, 0]; let m = 0; for (let j = Math.max(0, i - k); j <= Math.min(arr.length - 1, i + k); j++) { c[0] += arr[j][0]; c[1] += arr[j][1]; c[2] += arr[j][2]; m++; } out.push([c[0] / m, c[1] / m, c[2] / m]); } return out; };
     const T = smooth(tops, 3), B = smooth(bots, 3);
+    // The paper's own texture (grain, JPEG blocks, the camera's noise) is taken from a clean piece
+    // of paper of the same size close by, its average brightness replaced by what the paper above
+    // and below the place says it should be here. Noise made up for the place is smoother or
+    // coarser than the paper's own, and shows as a box.
+    const bw = x1 - x0, bh = y1 - y0;
+    const lum = (i) => (img.orig[i] * 77 + img.orig[i + 1] * 150 + img.orig[i + 2] * 29) >> 8;
+    const clean = (sx, sy) => {
+      if (sx < 5 || sy < 5 || sx + bw > W - 5 || sy + bh > H - 5) return false;
+      for (let y = sy - 3; y < sy + bh + 3; y += 2) for (let x = sx - 3; x < sx + bw + 3; x += 2) {
+        const k = y * W + x;
+        if (prep.mask[k] || lum(k * 4) < prep.bg[k] - 16) return false;
+      }
+      return true;
+    };
+    let src = null;
+    const cands = [];
+    for (const my of [0, 1, 2, 3]) for (const mx of [0, 1, 2, 3, 4]) for (const sgnY of my ? [-1, 1] : [1]) for (const sgnX of mx ? [-1, 1] : [1]) cands.push([sgnX * mx * (bw + 8), sgnY * my * (bh + 8)]);
+    cands.sort((p, q) => Math.hypot(p[0], p[1] * 3) - Math.hypot(q[0], q[1] * 3));
+    for (const [dx, dy] of cands) if ((dx || dy) && clean(x0 + dx, y0 + dy)) { src = [dx, dy]; break; }
+    // the source's own low-pass, so only its texture is carried over
+    const R = 4;
+    const blurAt = (x, y, c) => {
+      let t = 0, n = 0;
+      for (let yy = y - R; yy <= y + R; yy += 2) for (let xx = x - R; xx <= x + R; xx += 2) { if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; t += img.orig[(yy * W + xx) * 4 + c]; n++; }
+      return n ? t / n : 0;
+    };
     for (let x = x0; x < x1; x++) {
       const top = T[x - x0], bot = B[x - x0];
       for (let y = y0; y < y1; y++) {
         if (prep.mask[y * W + x]) continue;
         const t = y1 - y0 > 1 ? (y - y0) / (y1 - y0 - 1) : 0.5, i = (y * W + x) * 4;
-        const z = grain ? grain * gauss(rand) : 0;
-        for (let c = 0; c < 3; c++) d[i + c] = Math.max(0, Math.min(255, top[c] * (1 - t) + bot[c] * t + z));
+        if (src) {
+          const j = ((y + src[1]) * W + x + src[0]) * 4;
+          for (let c = 0; c < 3; c++) d[i + c] = Math.max(0, Math.min(255, top[c] * (1 - t) + bot[c] * t + (img.orig[j + c] - blurAt(x + src[0], y + src[1], c))));
+        } else {
+          const z = grain ? grain * gauss(rand) : 0;
+          for (let c = 0; c < 3; c++) d[i + c] = Math.max(0, Math.min(255, top[c] * (1 - t) + bot[c] * t + z));
+        }
       }
     }
   }
@@ -972,17 +1029,19 @@ const PDFSwapOCR = (() => {
       const cap = sizeOf(wcap, metrics[li].cap), key = ch + "@" + li + "@" + Math.round(cap) + (preferFont ? "@font" : "");
       if (shapes.has(key)) return shapes.get(key);
       let g = null;
-      if (preferFont && renderGlyph) { g = renderGlyph(ch, cap, sampleOf(li), li); if (g) { g.from = "font"; shapes.set(key, g); return g; } }
+      if (preferFont && renderGlyph) { g = renderGlyph(ch, cap, sampleOf(li), li); if (g) { g = turnGlyph(g, lineAngle(res, li)); g.from = "font"; shapes.set(key, g); return g; } }
       // the same line first, then a line in the same face and about the same size; a letter from
       // another face is used only when nothing can draw it in this one
       const all = (lib.get(ch) || []).filter((c) => Math.abs(Math.log(c.size / cap)) < 0.3);
       const order = (a, b) => (a.li === li ? 0 : 1) - (b.li === li ? 0 : 1) || Math.abs(Math.log(a.size / cap)) - Math.abs(Math.log(b.size / cap)) || b.conf - a.conf;
       const alike = all.filter((c) => faceAgrees(c.li, li)).sort(order);
       const pick = alike[0] || (!renderGlyph ? all.sort(order)[0] : null);
-      if (pick) { const src = cutGlyph(img, prep, res, pick); g = scaleGlyph(src, cap / pick.size); g.from = "page"; g.line = pick.li; }
+      // a letter is turned to sit as the line it goes on does: one from a font is upright, one
+      // from another line is turned as that line is, and a phone's tilt is not the same all over a page
+      if (pick) { const src = cutGlyph(img, prep, res, pick); g = scaleGlyph(src, cap / pick.size); g = turnGlyph(g, lineAngle(res, li) - lineAngle(res, pick.li)); g.from = "page"; g.line = pick.li; }
       else if (renderGlyph) {
         g = renderGlyph(ch, cap, sampleOf(li), li);
-        if (g) g.from = "font";
+        if (g) { g = turnGlyph(g, lineAngle(res, li)); g.from = "font"; }
       }
       shapes.set(key, g);
       return g;
