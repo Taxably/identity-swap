@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 (2026-12-10)
+
+**Scans and handwriting.**
+- Handwriting is found by its column header (Name, Phone #) and redrawn in a handwriting face.
+- Cursive signatures above a printed name are erased whole and signed again with the stand-in name.
+- Names beside a title ("Name, Secretary of State"), businesses with a comma before the form
+  (Inc., LLC), hyphenated surnames, and registry numbers (SR#, Authentication, file numbers) are found.
+- Painted words keep the page's word gaps and letter spacing; letter-by-letter PDF text gets exact spacing.
+- A stand-in that reads back one letter off is accepted for words of five or more letters.
+- Drag and drop for files or folders.
+
+Known gaps: a business name on a bold italic typewriter scan can be drawn in a different face; a
+stand-in can run about 4% wider than the word it replaces.
+
 ## 1.1.0 (2026-11-09)
 
 **Excel attachments, as firms keep them.**
