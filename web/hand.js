@@ -308,6 +308,51 @@ const PDFSwapHand = (() => {
       for (let k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, out[k] / have + z));
     }
   }
+  /** A signature signed again: the ink in `box` (a signature above a printed name) comes off the
+   * paper and the stand-in name is written in its place, in the original's pen colour, slant and
+   * tilt. The line it was signed on stays. Short signatures keep to an initial and the surname. */
+  function sign(img, prep, dpi, box, text, { erase, rand, how = "simulate", family = "IdSwapHand" }) {
+    const W = img.w, H = img.h;
+    withoutRules(prep, W, H, dpi);
+    const clean = prep.clean, ink = (x, y) => clean[y * W + x] < 150;
+    let [x0, y0, x1, y1] = [Math.max(0, box[0]), Math.max(0, box[1]), Math.min(W, box[2]), Math.min(H, box[3])];
+    // the line it was signed on: a row inked across nearly the whole width; the signature ends above it
+    const rule = [];
+    for (let y = y0; y < Math.min(H, y1 + 8); y++) { let n = 0; for (let x = x0; x < x1; x++) if (ink(x, y)) n++; if (n >= 0.85 * (x1 - x0)) rule.push(y); }
+    if (rule.length) y1 = Math.min(y1, rule[0]);
+    let a = x1, b = x0, t = y1, d2 = y0, n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (ink(x, y)) { n++; if (x < a) a = x; if (x > b) b = x; if (y < t) t = y; if (y > d2) d2 = y; }
+    if (n < 15 || b - a < 6) return null;
+    // the whole signature: the ink carries on past the marks the reader found (an initial and a
+    // flourish found, the surname read as text), so the box grows along it, within the line it
+    // was signed on and across gaps no wider than half its height
+    {
+      const gap = Math.max(14, Math.round((d2 - t) * 1.3)), tw0 = b - a;
+      let lo = Math.max(0, a - Math.round(tw0 * 1.5)), hi = Math.min(W - 1, b + Math.round(tw0 * 1.5));
+      if (rule.length) {
+        const ry = rule[0]; let l = Math.round((a + b) / 2), r = l;
+        while (l > 0 && (ink(l - 1, ry) || ink(l - 2, ry) || ink(l - 3, ry))) l--;
+        while (r < W - 1 && (ink(r + 1, ry) || ink(r + 2, ry) || ink(r + 3, ry))) r++;
+        lo = Math.max(lo, l); hi = Math.min(hi, r);
+      }
+      const col = (x) => { for (let y = t; y <= d2; y++) if (ink(x, y)) return true; return false; };
+      for (let x = b + 1, quiet = 0; x <= hi && quiet <= gap; x++) { if (col(x)) { b = x; quiet = 0; } else quiet++; }
+      for (let x = a - 1, quiet = 0; x >= lo && quiet <= gap; x--) { if (col(x)) { a = x; quiet = 0; } else quiet++; }
+      x0 = Math.min(x0, a); x1 = Math.max(x1, b + 1);
+    }
+    const tight = [a, t, b + 1, d2 + 1], tw = tight[2] - tight[0], th = tight[3] - tight[1];
+    const c = { kind: "signature", box: tight, rowH: th, dpi, ...describe(img.orig ? { data: img.orig, h: H, w: W } : img, clean, ink, tight, W) };
+    c.colXh = Math.max(c.xh, 0.42 * th); c.colRight = Math.min(W, tight[2] + tw * 0.2);
+    // as long as the writing was: a full name where it had room, an initial and the surname where it did not
+    const words = text.trim().split(/\s+/), full = words.join(" "), short = words.length > 1 ? words[0][0] + ". " + words[words.length - 1] : full;
+    const fits = tw / (CHAR.signature * Math.max(th * 0.6, c.xh)) >= full.length * 0.8;
+    const saved = rule.map((y) => [y, Array.from({ length: Math.min(W, x1 + 12) - Math.max(0, x0 - 12) }, (_, i) => { const k = (y * W + Math.max(0, x0 - 12) + i) * 4; return [img.data[k], img.data[k + 1], img.data[k + 2], img.data[k + 3]]; })]);
+    const got = paint(img, prep, c, fits ? full : short, { erase, rand, how });
+    // the line is as it was
+    for (const [y, row] of saved) row.forEach((px, i) => { const k = (y * W + Math.max(0, x0 - 12) + i) * 4; img.data[k] = px[0]; img.data[k + 1] = px[1]; img.data[k + 2] = px[2]; img.data[k + 3] = px[3]; });
+    return got;
+  }
+
   const gauss = (rand) => { const u = rand() || 1e-9, v = rand(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
 
   /** The text as handwriting: letter by letter with a little jitter, at the cell's height, slant
@@ -357,7 +402,7 @@ const PDFSwapHand = (() => {
     return { w: lw, h: lh, alpha, padX: pad, base, ink: [a0, b0, a1, b1] };
   }
 
-  return { find, standInLength, paint, headers, kindOf, LABEL };
+  return { find, standInLength, paint, sign, headers, kindOf, LABEL };
 })();
 globalThis.PDFSwapHand = PDFSwapHand;
 if (typeof module !== "undefined") module.exports = PDFSwapHand;

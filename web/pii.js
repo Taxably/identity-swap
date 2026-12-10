@@ -142,7 +142,7 @@ const PDFSwapPII = (() => {
   const CREDENTIAL = /(?:,\s*|\s+)(?:CPA|EA|ESQ|Esq|JD|MBA|CFP|PhD|PHD|MD|DDS|Jr|JR|Sr|SR|II|III|IV)\.?\s*$/;
   const HONORIFIC = /^\s*(?:Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Dr|DR)\.?\s+/;
   // a business name: capitalized words, then its legal form
-  const BUSINESS = /((?:[A-Z][A-Za-z0-9'’.]*\s+(?:(?:&|\+|and|of)\s+)?){1,6})(LLC|L\.L\.C\.|PLLC|LLP|Inc\.?|INC\.?|Corp\.?|CORP\.?|Co\.|CO\.|Company|COMPANY|Ltd\.?|LTD\.?)(?![A-Za-z])/g;
+  const BUSINESS = /((?:[A-Z][A-Za-z0-9'’.]*,?\s+(?:(?:&|\+|and|of)\s+)?){1,6})(LLC|L\.L\.C\.|PLLC|LLP|Inc\.?|INC\.?|Corp\.?|CORP\.?|Co\.|CO\.|Company|COMPANY|Ltd\.?|LTD\.?)(?![A-Za-z])/g;
   const STATE_NAMES = {
     AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut",
     DE: "Delaware", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa",
@@ -574,7 +574,7 @@ const PDFSwapPII = (() => {
     return { everyday, folder, family, known, plausible };
   }
 
-  const ACCOUNT = /\b(?:(?:account|acct)\.?\s*(?:number|no\.?|#)?|(?:escrow|loan|policy|order|file|case|claim|member|customer|reference|confirmation|invoice|certificate|permit|parcel)\.?\s*(?:number|no\.?|#))\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
+  const ACCOUNT = /\b(?:(?:account|acct)\.?\s*(?:number|no\.?|#)?|(?:escrow|loan|policy|order|file|case|claim|member|customer|reference|confirmation|invoice|certificate|permit|parcel)\.?\s*(?:number|no\.?|#)|(?:authentication|verification|serial|sr|filing)\.?\s*(?:number|no\.?|#)?)\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
   const ACCOUNT_LABEL = /\b(?:account|acct)\.?\s*(?:number|no\.?|#)\s*:?\s*$/i;
   const ACCOUNT_VALUE = /^\s*([A-Z0-9][A-Z0-9-]{3,})\s*$/i;
   const JOB_TITLE = /^\s*(?:\S+\s+){0,3}(?:officer|manager|director|agent|president|attorney|notary|representative|specialist|coordinator|closer|processor|underwriter|associate|administrator|assistant|partner|principal|broker|counsel|cpa|ea|vice president)\s*$/i;
@@ -582,6 +582,8 @@ const PDFSwapPII = (() => {
   /** Two to four capitalized words (and initials) read as a person's name by where the line sits:
    * no digit, no form or business word, no word that is a place's kind or a job. */
   const FORMISH = /^(?:joint|overpayment|proprietor|sole|owner|filing|return|status|spouse|single|married|head|household|qualifying|widow|dependent|income|wages|total|amount|schedule|worksheet|statement|summary|agent|escrow|title|premier)$/i;
+  const CORP_CTX = /(?:name of (?:the|this) (?:corporation|company) (?:is|shall be)|(?:certificate|articles) of (?:incorporation|formation|organization) of|incorporated as|doing business as|d\/b\/a)\s*[“"'‘]?\s*((?:[\p{L}0-9'’&.-]+\s+){0,3}?[\p{L}0-9'’&-]+),?\s+(?:llc|l\.l\.c\.|inc\.?|corp\.?|corporation|company|co\.|ltd\.?|pllc|llp)(?![\p{L}])/giu;
+  const OFFICE = /^\s*(?:sole\s+|the\s+|authorized\s+)?(?:incorporator|secretary|president|vice president|director|officer|treasurer|registrar|clerk|notary|manager|member|trustee|signer|signatory|attorney|counsel|ceo|cfo|chair(?:man|woman|person)?)\b/i;
   function positionalName(str) {
     const t = str.replace(/\s+/g, " ").trim().replace(HONORIFIC, "");
     if (!t || t.length > 60 || /[\d@:;]/.test(t) || INSTITUTION.test(t) || new RegExp(BUSINESS.source).test(t + " ")) return null;
@@ -702,8 +704,9 @@ const PDFSwapPII = (() => {
       addItem(items, "street:" + s.toUpperCase(), "street", s, s, source, personal).files.add(file);
     }
     for (const rx of [RX.unit, RX.pobox]) for (m of text.matchAll(rx)) addItem(items, "unit:" + m[0].toUpperCase(), "unit", m[0], m[0], source, personal).files.add(file);
-    const acct = ACCOUNT.exec(text) || (ACCOUNT_LABEL.test(prevLine || "") ? ACCOUNT_VALUE.exec(text) : null);
-    if (acct) { const v = acct[acct.length - 1]; if (/\d{3}/.test(v) && !/^\d{3}-\d{2}-\d{4}$|^\d{2}-\d{7}$/.test(v)) addItem(items, "acct:" + v, "acct", v, v, source, true).files.add(file); }
+    const accts = [...text.matchAll(new RegExp(ACCOUNT.source, "gi"))];
+    if (!accts.length && ACCOUNT_LABEL.test(prevLine || "")) { const mv = ACCOUNT_VALUE.exec(text); if (mv) accts.push(mv); }
+    for (const acct of accts) { const v = acct[acct.length - 1]; if (/\d{3}/.test(v) && !/^\d{3}-\d{2}-\d{4}$|^\d{2}-\d{7}$/.test(v)) addItem(items, "acct:" + v, "acct", v, v, source, true).files.add(file); }
     for (m of text.matchAll(RX.dob)) addItem(items, "dob:" + m[2], "dob", m[2], m[2], source, true).files.add(file);
   }
 
@@ -842,6 +845,14 @@ const PDFSwapPII = (() => {
               if (above || signed) addPhrase(seg, toks, file, above ? "name above an address" : "signature block", lineKey);
             }
           }
+          // a name set beside its office on one line ("Name, Secretary of State", "I, NAME, Secretary
+          // of State", "Name, Sole Incorporator"): the office is the evidence, so a name no table
+          // holds is still the person's
+          for (const mm of line.matchAll(/((?:\p{Lu}[\p{L}'’-]*\.?\s+){0,3}\p{Lu}[\p{L}'’-]*)\s*,\s*(?=\S)/gu)) {
+            if (!OFFICE.test(line.slice(mm.index + mm[0].length, mm.index + mm[0].length + 40))) continue;
+            const cand = mm[1].trim(), toks = positionalName(cand);
+            if (toks && toks.every((k) => !FORMISH.test(k.t))) addPhrase(cand, toks, file, "name beside a title", lineKey);
+          }
           if (block.where === "form field value" && block.lines.length === 1) {
             const toks = personPhrase(line, ev, true);
             if (toks) addPhrase(line, toks, file, "form field", lineKey);
@@ -854,6 +865,17 @@ const PDFSwapPII = (() => {
             const own = (bm[1].match(/[A-Za-z][A-Za-z0-9'’]*/g) || []).filter((w) => w.length > 1 && /^[A-Z]/.test(w)
               && !GENERIC_BUSINESS.has(w.toLowerCase()) && !NOT_NAME.has(stem(w)) && !LABEL_WORDS.has(stem(w)) && !(w.length === 2 && STATES.has(w)));
             if (own.length) addPhrase(phrase, own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
+          }
+          // a company a formation document names ("the name of the corporation is X, Inc.",
+          // "Certificate of Incorporation of X, Inc."), across a line break as the page wraps it:
+          // the document is its own evidence, so Inc and Corporation do not make it a public body
+          {
+            const pair = line + " " + (block.lines[li + 1] || "");
+            for (const cm of pair.matchAll(CORP_CTX)) {
+              const own = (cm[1].match(/[\p{L}][\p{L}0-9'’]*/gu) || []).filter((w) => w.length > 1
+                && !GENERIC_BUSINESS.has(w.toLowerCase()) && !NOT_NAME.has(stem(w)) && !LABEL_WORDS.has(stem(w)) && !(w.length === 2 && STATES.has(w.toUpperCase())));
+              if (own.length) addPhrase(cm[1].trim(), own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
+            }
           }
         });
       });
@@ -1508,7 +1530,9 @@ const PDFSwapPII = (() => {
     }
     // names written only inside the names they were found in
     for (const [text] of phrases) {
-      const neu = text.replace(/[\p{L}][\p{L}'’]*/gu, (w) => (nameMap.has(w.toUpperCase()) ? copyCase(w, nameMap.get(w.toUpperCase())) : w));
+      // a hyphenated surname is one word when the lists hold it so, and its parts when they do not
+      const one = (w) => (nameMap.has(w.toUpperCase()) ? copyCase(w, nameMap.get(w.toUpperCase())) : null);
+      const neu = text.replace(/[\p{L}][\p{L}'’-]*/gu, (w) => one(w) ?? (w.includes("-") ? w.split("-").map((q) => (q && one(q)) || q).join("-") : w));
       if (neu !== text) { push(text, neu, "name"); push(text.toUpperCase(), neu.toUpperCase(), "name"); }
     }
     return rows;

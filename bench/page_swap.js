@@ -10,9 +10,9 @@ const { chromium } = require(require.resolve("playwright", { paths: [process.cwd
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
   const p = await ctx.newPage();
-  p.on("pageerror", (e) => console.error("pageerror", e.message));
+  p.on("console", (m) => { if (/^TRACE/.test(m.text())) console.log(m.text().slice(0, 700)); }); p.on("pageerror", (e) => console.error("pageerror", e.message));
   await p.goto("file://" + (process.env.PAGE || path.resolve(__dirname, "..", "identity-swap.html")));
-  await p.evaluate(() => { window.showDirectoryPicker = undefined; });
+  await p.evaluate((t) => { window.showDirectoryPicker = undefined; if (t) window.PDFSWAP_TRACE = 1; }, !!process.env.TRACE);
   await p.click("[data-mode=swap]");
   await p.setInputFiles("#pickInput", path.resolve(folder));
   await p.waitForFunction(() => !document.querySelector("#step3").classList.contains("locked") && document.querySelector("#runControls button.teal"), null, { timeout: 900000 });

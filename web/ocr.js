@@ -996,10 +996,21 @@ const PDFSwapOCR = (() => {
     // the face is judged on the line's own whole letters (one cut from its neighbour is not its
     // true shape), letters before figures, which look alike in most faces
     const sampleOf = (li) => {
-      const pool2 = [];
-      for (const wd of res.lines[li].words) for (const sy of wd.syms) if (sy.exact && sy.conf >= 80 && /[A-Za-z0-9]/.test(sy.c)) pool2.push({ c: sy.c, box: sy.box, whole: !sy.cut, letter: /[A-Za-z]/.test(sy.c) });
+      const take = (k) => { const out = []; for (const wd of res.lines[k].words) for (const sy of wd.syms) if (sy.exact && sy.conf >= 80 && /[A-Za-z0-9]/.test(sy.c)) out.push({ c: sy.c, box: sy.box, whole: !sy.cut, letter: /[A-Za-z]/.test(sy.c) }); return out; };
+      const pool2 = take(li);
+      // a short line (a name above a rule) is too little to tell a serif from a sans: the lines
+      // of the same face and size lend letters to the judging
+      if (pool2.length < 24) for (let k = 0; k < res.lines.length && pool2.length < 24; k++) if (k !== li && metrics[k] && metrics[li] && Math.abs(metrics[k].cap - metrics[li].cap) <= 0.15 * metrics[li].cap && faceAgrees(li, k)) pool2.push(...take(k));
+      // still short (capitals only, as a name above a rule is): the lines beside it, of its size,
+      // are very likely set in its face
+      if (pool2.length < 24 && metrics[li]) {
+        const midY = (k) => { const ws = res.lines[k].words; return ws.length ? ws.reduce((t, w) => t + (w.box[1] + w.box[3]) / 2, 0) / ws.length : 0; };
+        const here = midY(li), cap = metrics[li].cap;
+        const near = res.lines.map((_, k) => k).filter((k) => k !== li && metrics[k] && Math.abs(metrics[k].cap - cap) <= 0.2 * cap && Math.abs(midY(k) - here) <= 8 * cap).sort((x, y) => Math.abs(midY(x) - here) - Math.abs(midY(y) - here));
+        for (const k of near) { if (pool2.length >= 40) break; for (const o of take(k)) if (!pool2.some((q) => q.box === o.box)) pool2.push(o); }
+      }
       pool2.sort((p, q) => (q.whole - p.whole) || (q.letter - p.letter));
-      return pool2.slice(0, 8);
+      return pool2.slice(0, 24);
     };
     // another line lends a letter only when it is in the same face: by the font matcher where
     // there is one (it tells serif from sans), by spacing and weight where there is not
@@ -1225,7 +1236,7 @@ const PDFSwapOCR = (() => {
           const b2 = between(sides[k - 1], sides[k], clip), a2 = cells[k - 1].neu, b3 = cells[k].neu, own = pairs.get(a2 + b3);
           // a pair the page never sets: the paper the first letter leaves after it and the second
           // before it, each worked out from every pair the page does set
-          want.push(own ? Math.round(median(own)) : rsb.has(a2) && lsb.has(b3) ? Math.round(rsb.get(a2) + lsb.get(b3)) : optical === null ? gap : Math.round(optical - b2.side));
+          want.push(own ? Math.round(median(own)) : optical !== null ? Math.round(optical - b2.side) : rsb.has(a2) && lsb.has(b3) ? Math.round(rsb.get(a2) + lsb.get(b3)) : gap);
           least.push(Number.isFinite(b2.min) ? 1 - b2.min : -Infinity);
         }
         for (let k = 1; k < n; k++) want[k] = Math.max(want[k], least[k]);
@@ -1237,7 +1248,9 @@ const PDFSwapOCR = (() => {
           let x = sx1 + 1;
           const far = Math.min(img.w - 1, sx1 + Math.ceil(natural - target) + Math.ceil(space * 2));
           scan: for (; x < far; x++) for (let y = Math.max(0, sy0 - 1); y < Math.min(img.h, sy1 + 1); y++) if (prep.mask[y * img.w + x] || prep.clean[y * img.w + x] < 150) break scan;
-          target = Math.max(target, Math.min(natural, x - Math.max(gap * 2, space * 0.9) - sx0));
+          // the word gap the page already had before the next word is kept whole
+          const nextW = L.words[Math.max(...wis) + 1], keep = nextW ? Math.min(Math.max(gap * 2, space * 0.9), Math.max(2, nextW.box[0] - sx1)) : Math.max(gap * 2, space * 0.9);
+          target = Math.max(target, Math.min(natural, x - keep - sx0));
         }
         // a narrower one keeps its own spacing: opened up to fill the old width it would read as
         // letters with gaps between them, and the space after it as no space
@@ -1245,9 +1258,11 @@ const PDFSwapOCR = (() => {
         if (adj > 0) adj = 0;
         // squeezed at most a fifth, the gaps closed by half the line's gap at most: past that it
         // would not read, and the read-back would refuse it anyway
-        if (adj < -gap * 0.5) { adj = -gap * 0.5; squeeze = Math.max(0.8, (target - want.reduce((t, v) => t + v, 0) - adj * (n - 1)) / inner); }
+        const adjMax = Math.max(gap * 0.5, 1.5);
+        if (adj < -adjMax) { adj = -adjMax; squeeze = Math.max(0.8, (target - want.reduce((t, v) => t + v, 0) - adj * (n - 1)) / inner); }
         const step = want.map((v, k) => (k ? Math.max(least[k], v + adj) : 0));
-        if (inner * squeeze + step.reduce((t, v) => t + v, 0) > target + Math.max(2, gap)) { failed = "the stand-in is wider than the space it is printed in; press New in step 2 for another"; break; }
+        if (typeof window !== "undefined" && window.PDFSWAP_TRACE) console.log("TRACE lay n=" + n + " words=" + wis.length + " spaces=" + glyphs.filter((q) => !q).length + " natural=" + Math.round(natural) + " target=" + Math.round(target) + " adj=" + adj.toFixed(1) + " squeeze=" + squeeze.toFixed(2) + " space=" + Math.round(space) + " gap=" + Math.round(gap) + " pitch=" + pitch);
+        if (inner * squeeze + step.reduce((t, v) => t + v, 0) > target + Math.max(2, Math.round(gap / 2))) { failed = "the stand-in is wider than the space it is printed in; press New in step 2 for another"; break; }
         let x = sx0, bb = er.slice();
         const placed = [];
         glyphs.forEach((g, k) => {
@@ -1349,10 +1364,14 @@ const PDFSwapOCR = (() => {
     const badRows = [];
     if (asks.length) {
       const back = await reader.read(gray, w, h, dpi, { rects: asks.map((a) => a.rect) });
-      const squash = (t) => t.replace(/\s+/g, "").replace(/[COSVWXZ]/g, (c) => c.toLowerCase());
+      // a long word an italic face makes the reader slip on by a single letter still reads as that word
+      const lev1 = (x, y) => { if (Math.abs(x.length - y.length) > 1) return false; let i = 0; while (i < x.length && i < y.length && x[i] === y[i]) i++; if (x.length === y.length) return x.slice(i + 1) === y.slice(i + 1); return x.length > y.length ? x.slice(i + 1) === y.slice(i) : x.slice(i) === y.slice(i + 1); };
+      const closeTo = (t, want) => { const core = want.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, ""); if (core.length < 7) return false; for (let n = core.length - 1; n <= core.length + 1; n++) for (let i = 0; i + n <= t.length; i++) if (lev1(t.slice(i, i + n), core)) return true; return false; };
+      const squash = (t) => t.replace(/\s+/g, "").replace(/[“”„‟«»]/g, '"').replace(/[‘’‛]/g, "'").replace(/[COSVWXZ]/g, (c) => c.toLowerCase());
       asks.forEach((a, k) => {
         const want = squash(a.text);
-        if (!(back.rectTexts[k] || []).some((t) => squash(t).includes(want))) { bad.push((a.ed.occ.row.label || "a stand-in") + " (map row " + a.ed.occ.row.id + ")"); badRows.push(a.ed.occ.row.id); }
+        if (globalThis.PDFSWAP_TRACE && !(back.rectTexts[k] || []).some((t) => squash(t).includes(want))) { const sh = (t) => t.replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9"); console.log("TRACE readback want " + sh(want) + " (" + want.length + ") got [" + (back.rectTexts[k] || []).map((t) => sh(squash(t))).join(" | ") + "] rect " + a.rect.map(Math.round).join(",")); }
+        if (!(back.rectTexts[k] || []).some((t) => squash(t).includes(want) || closeTo(squash(t), want))) { bad.push((a.ed.occ.row.label || "a stand-in") + " (map row " + a.ed.occ.row.id + ")"); badRows.push(a.ed.occ.row.id); }
       });
     }
     checks.push({ name: "stand-ins read back", passed: !bad.length, detail: bad.length ? "these do not read as painted: " + [...new Set(bad)].join("; ") : "", rows: [...new Set(badRows)] });
@@ -1527,10 +1546,10 @@ const PDFSwapOCR = (() => {
   }
 
   /** Letters the page does not offer, drawn in the installed face that looks most like the line's
-   * own letters (sans, serif or typewriter, regular or bold), at the line's capital height. */
+   * own letters (sans, serif or typewriter, regular or bold, upright or italic), at the line's capital height. */
   const FACES = [
     "Arial, 'Liberation Sans', Helvetica, sans-serif", "'Times New Roman', 'Liberation Serif', Times, serif", "'Courier New', 'Liberation Mono', Courier, monospace",
-  ].flatMap((css) => [{ css, weight: "normal" }, { css, weight: "bold" }]);
+  ].flatMap((css) => [{ css, weight: "normal" }, { css, weight: "bold" }, { css, weight: "normal", style: "italic" }, { css, weight: "bold", style: "italic" }]);
   function glyphRenderer(img, prep) {
     const faceOf = new Map(), canvas = new OffscreenCanvas(8, 8), cx = canvas.getContext("2d", { willReadFrequently: true });
     // a small letter is drawn four times as large and shrunk, pixel by pixel average, so its edges
@@ -1546,13 +1565,13 @@ const PDFSwapOCR = (() => {
       return drawAt(ch, face, px);
     };
     const drawAt = (ch, face, px) => {
-      cx.font = face.weight + " " + px + "px " + face.css;
+      cx.font = (face.style || "normal") + " " + face.weight + " " + px + "px " + face.css;
       const m = cx.measureText(ch), asc = Math.ceil(m.actualBoundingBoxAscent), desc = Math.ceil(m.actualBoundingBoxDescent);
       const left = Math.floor(-m.actualBoundingBoxLeft), right = Math.ceil(m.actualBoundingBoxRight);
       const gw = Math.max(1, right - left) + 2, gh = Math.max(1, asc + desc) + 2;
       if (canvas.width < gw || canvas.height < gh) { canvas.width = Math.max(canvas.width, gw); canvas.height = Math.max(canvas.height, gh); }
       cx.clearRect(0, 0, canvas.width, canvas.height);
-      cx.font = face.weight + " " + px + "px " + face.css; cx.fillStyle = "#000"; cx.textBaseline = "alphabetic";
+      cx.font = (face.style || "normal") + " " + face.weight + " " + px + "px " + face.css; cx.fillStyle = "#000"; cx.textBaseline = "alphabetic";
       cx.fillText(ch, 1 - left, 1 + asc);
       const d = cx.getImageData(0, 0, gw, gh).data, alpha = new Float32Array(gw * gh);
       for (let i = 0; i < gw * gh; i++) alpha[i] = d[i * 4 + 3] / 255;
@@ -1952,8 +1971,56 @@ const PDFSwapOCR = (() => {
       erase(img, img.prep, er, seeded(11)); wiped.push(er);
     }
     if (bilevel && wiped.length) for (let i = 0; i < img.data.length; i += 4) { const v = (img.data[i] * 77 + img.data[i + 1] * 150 + img.data[i + 2] * 29) >> 8 < 128 ? 0 : 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; }
+    // a signature above a printed name that was swapped is signed again with the stand-in: the
+    // ink off the paper, the line it sat on kept, the same pen colour, slant and tilt
+    const signs = [];
+    const Hs = globalThis.PDFSwapHand;
+    if (Hs && Hs.sign) {
+      const byLine = new Map();
+      for (const ed of edits) {
+        if (ed.covered || ed.hand || !ed.words || !ed.words.length || !ed.occ.line || ed.occ.row.label !== "name") continue;
+        if (!byLine.has(ed.occ.line.li)) byLine.set(ed.occ.line.li, []);
+        byLine.get(ed.occ.line.li).push({ text: ed.occ.row.replace, box: ed.boxes[0], x: Math.min(...ed.words.map((w) => w.box[0])) });
+      }
+      // the name as the stand-ins spell it: letters, hyphens and apostrophes, each word capitalised
+      const titled = (t) => t.replace(/[^\p{L}'’ .-]/gu, " ").split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(" ");
+      const printed = [...byLine.values()].map((ws) => {
+        ws = ws.filter((w) => w.text).sort((p, q) => p.x - q.x);
+        const bx = ws.flatMap((w) => [w.box]);
+        return ws.length ? { text: titled(ws.map((w) => w.text).join(" ")), box: [Math.min(...bx.map((b) => b[0])), Math.min(...bx.map((b) => b[1])), Math.max(...bx.map((b) => b[2])), Math.max(...bx.map((b) => b[3]))] } : null;
+      }).filter(Boolean);
+      // the parts of one signature (an initial, a flourish, the surname) are one piece of writing
+      const joined = [];
+      for (const b of marks.slice().sort((p, q) => p[0] - q[0])) {
+        const near = joined.find((g) => Math.min(g.box[3], b[3]) > Math.max(g.box[1], b[1]) - 4 && b[0] - g.box[2] < 3 * Math.max(10, b[3] - b[1]) && g.box[0] - b[2] < 3 * Math.max(10, b[3] - b[1]));
+        if (near) { near.box = [Math.min(near.box[0], b[0]), Math.min(near.box[1], b[1]), Math.max(near.box[2], b[2]), Math.max(near.box[3], b[3])]; near.parts.push(b); } else joined.push({ box: b.slice(), parts: [b] });
+      }
+      const cands = joined.map((g) => ({ box: g.box, mark: true, parts: g.parts })).concat(wiped.map((b) => ({ box: b })), edits.filter((ed) => ed.covered && ed.occ.row.label === "name").map((ed) => ({ box: ed.boxes[0] })));
+      if (printed.length && cands.length) {
+        const ready = svc.handFont ? await svc.handFont() : false, sr = seeded(img.w * 31 + img.h);
+        const hit = (a, b) => Math.min(a[2], b[2]) > Math.max(a[0], b[0]) && Math.min(a[3], b[3]) > Math.max(a[1], b[1]);
+        for (const cd of cands) {
+          if (signs.some((g) => hit(g.cand, cd.box))) continue;
+          const [x0, y0, x1, y1] = cd.box;
+          let best = null, gap = Infinity;
+          for (const pl of printed) {
+            const lh = pl.box[3] - pl.box[1], below = pl.box[1] - y1;
+            const overlap = Math.min(x1, pl.box[2]) - Math.max(x0, pl.box[0]);
+            if (y1 - y0 < 0.8 * lh || x1 - x0 < 1.5 * lh || below < -0.6 * lh || below > 6 * lh || overlap < 0.25 * Math.min(x1 - x0, pl.box[2] - pl.box[0])) continue;
+            if (below < gap) { gap = below; best = pl; }
+          }
+          if (!best) continue;
+          const got = Hs.sign(img, img.prep, pic.dpi, cd.box, best.text, { erase, rand: sr, how: ready ? "simulate" : "erase" });
+          if (!got) continue;
+          const row = { id: "sig:" + signs.length, find: "(signature)", replace: best.text, label: "signature" };
+          edits.push({ occ: { row, fuzzy: false }, boxes: [got.box], hand: true, words: [], simulated: got.drawn });
+          signs.push({ cand: cd.box, got, mark: !!cd.mark, parts: cd.parts });
+        }
+        if (signs.length) for (const g of signs) for (const b of g.parts || []) { const k = marks.indexOf(b); if (k >= 0) marks.splice(k, 1); }
+      }
+    }
     const erased = svc.marks === "erase" && marks.length ? eraseWriting(img, img.prep, res, marks, edits.flatMap((ed) => ed.boxes).concat(portraits, wiped), pic.dpi, seeded(7)) : [];
-    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped, handDone };
+    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped, handDone, signs };
   }
   /** What to try next on a picture whose painting did not pass: the values that did not read
    * back drawn in the matching font (where there is one to draw with), then every value that
@@ -1978,6 +2045,11 @@ const PDFSwapOCR = (() => {
     }
     if (wiped) parts.push(wiped + (wiped === 1 ? " word" : " words") + " the reader first missed, holding an original value, blanked out");
     return parts.length ? label + ": " + parts.join("; ") : "";
+  }
+  /** What the report says about signatures signed again. */
+  function signSaid(done, label) {
+    const n = done.signs ? done.signs.length : 0;
+    return n ? label + ": " + n + (n === 1 ? " signature" : " signatures") + " signed again with the stand-in name" : "";
   }
   /** What the report says about an ID card's photo. */
   function photoSaid(done, label) {
@@ -2016,6 +2088,7 @@ const PDFSwapOCR = (() => {
           const stuck = done.handDone.filter((d) => d.got.leftInk > 0);
           pageChecks.push({ name: "handwriting erased", passed: !stuck.length, detail: stuck.length ? stuck.length + " handwritten places still hold ink of the original" : "" });
         }
+        if (globalThis.PDFSWAP_TRACE) console.log("TRACE page " + (pic.page + 1) + " try " + attempt + ": " + pageChecks.filter((c) => !c.passed).map((c) => c.name + " (" + String(c.detail || "").replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9").slice(0, 160) + ")").join("; ") + " | problems: " + done.problems.map((p2) => p2.why).join("; "));
         const next = retry(svc, done, pageChecks, { fontFirst, cover });
         if (!next) break;
         ({ fontFirst, cover, wipe } = next);
@@ -2024,6 +2097,8 @@ const PDFSwapOCR = (() => {
       if (photoNote) warnings.push(photoNote);
       const blankNote = blankSaid(done, label);
       if (blankNote) warnings.push(blankNote);
+      const signNote = signSaid(done, label);
+      if (signNote) warnings.push(signNote);
       if (done.unchanged) { if (note) warnings.push(note); continue; }
       const pageOk = pageChecks.every((c) => c.passed) && !done.problems.length;
       // for looking at a painted picture by hand (a test sets the list; the page never does)
@@ -2099,6 +2174,7 @@ const PDFSwapOCR = (() => {
             bytesOut = await svc.deflate(raw); filter = "FlateDecode"; back = done.img;
           }
           checks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped) });
+          if (globalThis.PDFSWAP_TRACE) console.log("TRACE pdf try " + attempt + ": " + checks.filter((c) => !c.passed).map((c) => c.name + " (" + String(c.detail || "").replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9").slice(0, 160) + ")").join("; ") + " | problems: " + done.problems.map((p2) => p2.why).join("; "));
           const next = retry(svc, done, checks, { fontFirst, cover });
           if (!next) break;
           ({ fontFirst, cover, wipe } = next);
@@ -2107,6 +2183,8 @@ const PDFSwapOCR = (() => {
         if (photoNote) out.warnings.push(photoNote);
         const blankNote = blankSaid(done, label);
         if (blankNote) out.warnings.push(blankNote);
+        const signNote = signSaid(done, label);
+        if (signNote) out.warnings.push(signNote);
         if (done.unchanged) continue;
         out.checks.push(...checks.map((c) => ({ ...c, name: c.name + " (" + label + ")" })));
         const ok = checks.every((c) => c.passed) && !done.problems.length;
