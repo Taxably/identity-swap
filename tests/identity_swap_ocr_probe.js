@@ -7,6 +7,7 @@ const fs = require("fs"), os = require("os"), path = require("path"), zlib = req
 const W = path.join(__dirname, "..", "web");
 globalThis.PDFSwapEngine = require(path.join(W, "engine.js"));
 const D = require(path.join(W, "docling.js"));
+globalThis.PDFSwapHand = require(path.join(W, "hand.js"));
 const O = require(path.join(W, "ocr.js"));
 
 // ------------------------------------------------------------ PNG, as far as these tests need it

@@ -55,7 +55,12 @@ const PDFSwapCheck = (() => {
         if (want !== got) {
           // which kind of difference, never the text itself
           const flat = (t) => t.replace(/\s+/g, "");
-          textBad.push("page " + (p + 1) + (flat(want) === flat(got) ? " (only where a space falls)" : " (characters differ)"));
+          // where, and only the shape of it (letters as a or A, figures as 9), never the text itself
+          let at = 0;
+          while (at < want.length && want[at] === got[at]) at++;
+          const shape = (t) => t.replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9").replace(/\n/g, "/");
+          const hint = " near '" + shape(want.slice(Math.max(0, at - 12), at + 12)) + "' planned, '" + shape(got.slice(Math.max(0, at - 12), at + 12)) + "' written";
+          textBad.push("page " + (p + 1) + (flat(want) === flat(got) ? " (only where a space falls" : " (characters differ") + hint + ")");
         }
         const [ra, rb] = [await render(pa), await render(pb)];
         const w = ra.canvas.width, h = ra.canvas.height;
@@ -83,12 +88,13 @@ const PDFSwapCheck = (() => {
           }
           return false;
         };
+        const lo = [w, h, 0, 0];
         for (let i = 0, k = 0; k < w * h; k++, i += 4) {
           if (mask[k] || same(A, i, B, i)) continue;
           const x = k % w, y = (k - x) / w;
-          if (!near(A, B, x, y) || !near(B, A, x, y)) outside++;
+          if (!near(A, B, x, y) || !near(B, A, x, y)) { outside++; if (x < lo[0]) lo[0] = x; if (y < lo[1]) lo[1] = y; if (x > lo[2]) lo[2] = x; if (y > lo[3]) lo[3] = y; }
         }
-        if (outside) pixBad.push("page " + (p + 1) + ": " + outside + " pixels changed outside the swapped text");
+        if (outside) pixBad.push("page " + (p + 1) + ": " + outside + " pixels changed outside the swapped text, within x " + lo[0] + "-" + lo[2] + " y " + lo[1] + "-" + lo[3] + " of " + w + "x" + h + "; swapped boxes " + boxes.map((b) => b.join(",")).join(" "));
         // A box fails when the original showed ink there and the copy shows none. A form that
         // asks the viewer to redraw its fields from their values (NeedAppearances) is drawn by
         // pdf.js from a font it may not have, so such a box can be blank in both; the engine's

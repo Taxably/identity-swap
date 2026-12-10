@@ -20,8 +20,8 @@
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
   const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
-  const KIND = { name: "Name", business: "Business", city: "City", state: "State", ssn: "SSN", ssn4: "SSN (masked)", ein: "EIN", phone: "Phone", email: "Email", street: "Street", unit: "Suite / unit", zip: "ZIP", zip4: "ZIP+4", acct: "Account", idnum: "ID number", dob: "Birth date", iddate: "ID date", custom: "Your swap" };
-  const TABS = [["all", "All"], ["name", "Names"], ["business", "Businesses"], ["ssn", "SSNs"], ["ein", "EINs"], ["address", "Addresses and ZIPs"], ["phone", "Phones and emails"], ["acct", "Accounts and IDs"], ["dob", "Dates"], ["custom", "Your swaps"]];
+  const KIND = { name: "Name", business: "Business", city: "City", state: "State", ssn: "SSN", ssn4: "SSN (masked)", ein: "EIN", phone: "Phone", email: "Email", street: "Street", unit: "Suite / unit", zip: "ZIP", zip4: "ZIP+4", acct: "Account", idnum: "ID number", dob: "Birth date", iddate: "ID date", hand: "Handwriting", custom: "Your swap" };
+  const TABS = [["all", "All"], ["name", "Names"], ["business", "Businesses"], ["ssn", "SSNs"], ["ein", "EINs"], ["address", "Addresses and ZIPs"], ["phone", "Phones and emails"], ["acct", "Accounts and IDs"], ["dob", "Dates"], ["hand", "Handwriting"], ["custom", "Your swaps"]];
   const inTab = (it, tab) => tab === "all" || it.kind === tab || (tab === "ssn" && it.kind === "ssn4") || (tab === "address" && ["street", "unit", "city", "state", "zip", "zip4"].includes(it.kind)) || (tab === "phone" && ["phone", "email"].includes(it.kind)) || (tab === "acct" && it.kind === "idnum") || (tab === "dob" && it.kind === "iddate");
   const PAGE = 100;
 
@@ -52,9 +52,24 @@
     } catch (e) { reader = false; }
     return reader || null;
   }
+  // the handwriting face (Kalam, SIL OFL) rides inside the page, gzipped; it is loaded the first
+  // time a handwritten place is to be written again
+  let handFace = null;
+  async function handFont() {
+    if (handFace !== null) return handFace;
+    try {
+      const t = atob($("hand-font").textContent.trim()), raw = new Uint8Array(t.length);
+      for (let i = 0; i < t.length; i++) raw[i] = t.charCodeAt(i);
+      const bytes = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+      const face = new FontFace("IdSwapHand", bytes.buffer);
+      await face.load(); document.fonts.add(face);
+      handFace = true;
+    } catch (e) { handFace = false; }
+    return handFace;
+  }
   function ocrService() {
     if (!reader) return null;
-    return OCR.service({ reader, codec: PDFSwapPictures, decode: OCR.decodeFile, encode: OCR.encodeFile, deflate: OCR.deflate, renderer: OCR.glyphRenderer, marks: S.marks,
+    return OCR.service({ reader, codec: PDFSwapPictures, decode: OCR.decodeFile, encode: OCR.encodeFile, deflate: OCR.deflate, renderer: OCR.glyphRenderer, handFont, marks: S.marks,
       pdfjs: (bytes) => pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false, useSystemFonts: true, verbosity: 0 }).promise,
       // a PDF's pages drawn, for docling's reader to read as they look
       render: (bytes, dpi, want, each, most) => OCR.renderPdf((b) => pdfjsLib.getDocument({ data: b.slice(), isEvalSupported: false, useSystemFonts: true, verbosity: 0 }).promise, bytes, dpi, want, each, most) });
@@ -87,22 +102,42 @@
     if (!list.length) return;
     load(list.map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size, read: async () => new Uint8Array(await f.arrayBuffer()) })));
   });
-  const drop = $("drop");
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", async (e) => {
-    e.preventDefault(); drop.classList.remove("over");
-    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  // files and folders alike, from the drop zone or the page itself: one folder is the client folder;
+  // anything else (files, several folders, a mix) is put under one folder of its own, so the copy
+  // keeps the same layout and every path has one root
+  const DROPPED = "Dropped items";
+  async function takeDropped(dt) {
+    const entries = [...(dt.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
     const out = [], dirs = [];
+    const mixed = entries.length !== 1 || entries[0].isFile;
     const walk = async (entry, prefix) => {
       if (entry.isFile) { const file = await new Promise((res, rej) => entry.file(res, rej)); out.push({ path: prefix + entry.name, size: file.size, read: async () => new Uint8Array(await file.arrayBuffer()) }); return; }
       dirs.push(prefix + entry.name);
       const reader = entry.createReader();
       for (;;) { const batch = await new Promise((res, rej) => reader.readEntries(res, rej)); if (!batch.length) break; for (const child of batch) await walk(child, prefix + entry.name + "/"); }
     };
-    for (const entry of entries) await walk(entry, "");
-    if (out.length) load(out, dirs);
+    const root = mixed ? DROPPED + "/" : "";
+    if (mixed) dirs.push(DROPPED);
+    if (entries.length) for (const entry of entries) await walk(entry, root);
+    else for (const f of [...(dt.files || [])]) out.push({ path: DROPPED + "/" + f.name, size: f.size, read: async () => new Uint8Array(await f.arrayBuffer()) });
+    if (out.length) load(out, entries.length ? dirs : [DROPPED]);
+  }
+  const drop = $("drop");
+  const over = (e) => { if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files")) { e.preventDefault(); drop.classList.add("over"); } };
+  drop.addEventListener("dragover", over);
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", async (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.remove("over"); await takeDropped(e.dataTransfer); });
+  // a drop that misses the zone is taken the same way, never opened as a file by the browser
+  window.addEventListener("dragover", over);
+  window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) drop.classList.remove("over"); });
+  window.addEventListener("drop", async (e) => { if (!S.running && $("swapMode") && !$("swapMode").hidden && !(e.target.closest && e.target.closest("input"))) { e.preventDefault(); drop.classList.remove("over"); await takeDropped(e.dataTransfer); } });
+  $("pickFiles").addEventListener("change", (e) => {
+    const list = [...e.target.files];
+    if (!list.length) return;
+    load(list.map((f) => ({ path: DROPPED + "/" + f.name, size: f.size, read: async () => new Uint8Array(await f.arrayBuffer()) })), [DROPPED]);
+    e.target.value = "";
   });
+  $("pickFilesBtn").addEventListener("click", () => $("pickFiles").click());
 
   /** `dirs`: every folder in the one chosen, an empty one too (the file chooser cannot list them,
    * so from it only the folders that hold a file come back). */
@@ -162,7 +197,7 @@
       el("p", { class: "small" }, "Read " + plural(S.files.length, "file") + " (" + fmtBytes(total) + ") in " + fmtTime(ms) + ". " + (S.clients.length ? plural(S.clients.length, "client folder") + " found." : "")),
       el("div", { class: "stats" },
         stat(c.pdf, "PDFs"), stat(c.office, "spreadsheets and documents"), stat(c.scanned, "scanned pages and photos read"), stat(c.text, "text files"), c.zip ? stat(c.zip, "zip archives opened") : null, stat(kinds(["name"]), "names"), stat(kinds(["business"]), "businesses"), stat(kinds(["ssn", "ssn4"]), "SSNs"), stat(kinds(["ein"]), "EINs"),
-        stat(kinds(["street", "unit", "city", "state", "zip", "zip4"]), "addresses and ZIPs"), stat(kinds(["phone", "email"]), "phones and emails"), stat(kinds(["acct", "idnum", "dob", "iddate"]), "accounts, IDs and dates")),
+        stat(kinds(["street", "unit", "city", "state", "zip", "zip4"]), "addresses and ZIPs"), stat(kinds(["phone", "email"]), "phones and emails"), kinds(["hand"]) ? stat(kinds(["hand"]), "handwritten places") : null, stat(kinds(["acct", "idnum", "dob", "iddate"]), "accounts, IDs and dates")),
       c.scan + c.unreadable + c.other + c.skipped ? el("p", { class: "note warn" }, plural(c.scan + c.unreadable + c.other + c.skipped, "file") + " cannot be changed (" +
         [c.scan && plural(c.scan, "picture") + " with no text the reader could find", c.unreadable && plural(c.unreadable, "PDF") + " whose text cannot be read", c.other && plural(c.other, "file") + " of other kinds", c.skipped && plural(c.skipped, "locked or unreadable file")].filter(Boolean).join(", ") +
         "). Step 3 lists them and leaves them out unless you choose to copy them unchanged.") : null,
@@ -208,7 +243,7 @@
     const sync = () => {
       const kept = it.kept && input.value === it.display;
       // any length; as many words as the original, so each word is written over its own
-      const ok = !!input.value.trim() && words(input.value) === words(it.display) && (input.value !== it.display || kept);
+      const ok = it.kind === "hand" ? !!input.value.trim() : !!input.value.trim() && words(input.value) === words(it.display) && (input.value !== it.display || kept);
       badge.textContent = ok ? "fits" : words(input.value) !== words(it.display) ? plural(words(it.display), "word") : "new";
       badge.className = "count" + (ok ? "" : " bad");
       badge.removeAttribute("title");
@@ -237,6 +272,10 @@
       if (sync()) { it.replacement = input.value; it.edited = true; it.kept = input.value === it.display; follow(it); renderRun(); }
     });
     sync();
+    // handwriting: written again in a handwriting face, or erased
+    const how = it.kind !== "hand" ? null : el("select", { "aria-label": "What to do with " + it.display, onchange: (e) => { it.hand.how = e.target.value; input.disabled = it.hand.how === "erase"; renderRun(); } },
+      el("option", { value: "simulate", text: "Simulate handwriting", selected: it.hand.how !== "erase" || null }), el("option", { value: "erase", text: "Erase", selected: it.hand.how === "erase" || null }));
+    if (how && it.hand.how === "erase") input.disabled = true;
     const dice = it.kind === "custom" ? el("button", { type: "button", class: "link", onclick: () => { S.custom = S.custom.filter((c) => c !== it); renderReview(); renderRun(); } }, "Remove")
       : el("button", { type: "button", class: "link", title: "A new stand-in", "aria-label": "A new stand-in for " + it.display, onclick: () => { PII.regenerate(S.items, it); renderReview(); renderRun(); } }, "New");
     const seen = it.kind === "custom" ? it.count + " times" : plural(it.count, "time") + (it.files.size ? ", " + plural(it.files.size, "file") : "");
@@ -248,7 +287,7 @@
     tr.append(
       el("td", null, box), el("td", null, el("span", { class: "kind", text: KIND[it.kind] || it.kind })),
       el("td", { class: "mono" }, it.display, ctx ? el("span", { class: "ctx", title: ctx, text: ctx }) : null),
-      el("td", null, el("div", { class: "row" }, input, badge)), el("td", null, dice), el("td", { class: "small", text: seen }));
+      el("td", null, el("div", { class: "row" }, input, badge, how)), el("td", null, dice), el("td", { class: "small", text: seen }));
     return tr;
   }
   /** How many words a value has: a stand-in has as many, so each is written over its own. */
@@ -318,7 +357,7 @@
   // ------------------------------------------------------------------ step 3: the copy
   function plannedRows() { return PII.allRows(S.items, S.phrases, S.custom.filter((c) => c.checked).map((c) => ({ find: c.display, replace: c.replacement }))); }
   function problems() {
-    const bad = [...S.items.values()].concat(S.custom).filter((i) => i.checked && (!i.replacement || words(i.replacement) !== words(i.display)));
+    const bad = [...S.items.values()].concat(S.custom).filter((i) => i.checked && (!i.replacement || (i.kind !== "hand" && words(i.replacement) !== words(i.display))));
     return bad;
   }
   function renderRun() {

@@ -12,7 +12,7 @@
  * city becomes a real city of the same length in the same state, and its ZIP a real ZIP of that
  * city (US ZIP table, places.js); a street keeps its number of digits, direction and kind (St,
  * Ave, Calle) and takes a real street name; an SSN or EIN stays valid in form; a phone keeps its
- * area code and takes a 555-01xx number; a business keeps what kind of business it is
+ * area code and takes an ordinary number of its own; a business keeps what kind of business it is
  * ("Consulting LLC") and changes its own name. Every stand-in uses only characters the PDF's own
  * fonts carry where it is printed, and fits the width it is printed in. One value gets one
  * stand-in across every file, folder and file name.
@@ -142,7 +142,7 @@ const PDFSwapPII = (() => {
   const CREDENTIAL = /(?:,\s*|\s+)(?:CPA|EA|ESQ|Esq|JD|MBA|CFP|PhD|PHD|MD|DDS|Jr|JR|Sr|SR|II|III|IV)\.?\s*$/;
   const HONORIFIC = /^\s*(?:Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Dr|DR)\.?\s+/;
   // a business name: capitalized words, then its legal form
-  const BUSINESS = /((?:[A-Z][A-Za-z0-9'’.]*\s+(?:(?:&|\+|and|of)\s+)?){1,6})(LLC|L\.L\.C\.|PLLC|LLP|Inc\.?|INC\.?|Corp\.?|CORP\.?|Co\.|CO\.|Company|COMPANY|Ltd\.?|LTD\.?)(?![A-Za-z])/g;
+  const BUSINESS = /((?:[A-Z][A-Za-z0-9'’.]*,?\s+(?:(?:&|\+|and|of)\s+)?){1,6})(LLC|L\.L\.C\.|PLLC|LLP|Inc\.?|INC\.?|Corp\.?|CORP\.?|Co\.|CO\.|Company|COMPANY|Ltd\.?|LTD\.?)(?![A-Za-z])/g;
   const STATE_NAMES = {
     AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut",
     DE: "Delaware", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa",
@@ -574,9 +574,35 @@ const PDFSwapPII = (() => {
     return { everyday, folder, family, known, plausible };
   }
 
-  const ACCOUNT = /\b(?:account|acct)\.?\s*(?:number|no\.?|#)?\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
+  const ACCOUNT = /\b(?:(?:account|acct)\.?\s*(?:number|no\.?|#)?|(?:escrow|loan|policy|order|file|case|claim|member|customer|reference|confirmation|invoice|certificate|permit|parcel)\.?\s*(?:number|no\.?|#)|(?:authentication|verification|serial|sr|filing)\.?\s*(?:number|no\.?|#)?)\s*[:#]?\s+([A-Z0-9][A-Z0-9-]{3,})\b/i;
   const ACCOUNT_LABEL = /\b(?:account|acct)\.?\s*(?:number|no\.?|#)\s*:?\s*$/i;
   const ACCOUNT_VALUE = /^\s*([A-Z0-9][A-Z0-9-]{3,})\s*$/i;
+  const JOB_TITLE = /^\s*(?:\S+\s+){0,3}(?:officer|manager|director|agent|president|attorney|notary|representative|specialist|coordinator|closer|processor|underwriter|associate|administrator|assistant|partner|principal|broker|counsel|cpa|ea|vice president)\s*$/i;
+  const SIGN_OFF = /^(?:sincerely|regards|best regards|kind regards|respectfully|yours truly|very truly yours|cordially|thank you|warmly|best)[,.!]?\s*$/i;
+  /** Two to four capitalized words (and initials) read as a person's name by where the line sits:
+   * no digit, no form or business word, no word that is a place's kind or a job. */
+  const FORMISH = /^(?:joint|overpayment|proprietor|sole|owner|filing|return|status|spouse|single|married|head|household|qualifying|widow|dependent|income|wages|total|amount|schedule|worksheet|statement|summary|agent|escrow|title|premier)$/i;
+  const CORP_CTX = /(?:name of (?:the|this) (?:corporation|company) (?:is|shall be)|(?:certificate|articles) of (?:incorporation|formation|organization) of|incorporated as|doing business as|d\/b\/a)\s*[“"'‘]?\s*((?:[\p{L}0-9'’&.-]+\s+){0,3}?[\p{L}0-9'’&-]+),?\s+(?:llc|l\.l\.c\.|inc\.?|corp\.?|corporation|company|co\.|ltd\.?|pllc|llp)(?![\p{L}])/giu;
+  const OFFICE = /^\s*(?:sole\s+|the\s+|authorized\s+)?(?:incorporator|secretary|president|vice president|director|officer|treasurer|registrar|clerk|notary|manager|member|trustee|signer|signatory|attorney|counsel|ceo|cfo|chair(?:man|woman|person)?)\b/i;
+  function positionalName(str) {
+    const t = str.replace(/\s+/g, " ").trim().replace(HONORIFIC, "");
+    if (!t || t.length > 60 || /[\d@:;]/.test(t) || INSTITUTION.test(t) || new RegExp(BUSINESS.source).test(t + " ")) return null;
+    const words = t.match(/[\p{L}][\p{L}'’.-]*/gu) || [];
+    if (words.length < 2 || words.length > 4 || words.join(" ").length + (t.match(/,/g) || []).length < t.replace(/\s/g, "").length - 2) return null;
+    if (/,/.test(t)) return null;
+    const real = [];
+    for (const w of words) {
+      const bare = w.replace(/\.$/, "");
+      if (!/^\p{Lu}/u.test(bare)) { if (PARTICLES.has(bare)) continue; return null; }
+      if (bare.length === 1) continue;
+      if (LABEL_WORDS.has(stem(bare)) || GENERIC_BUSINESS.has(bare.toLowerCase()) || (bare.length === 2 && STATES.has(bare)) || !/^[\p{L}][\p{L}'’-]*[\p{L}]$/u.test(bare)) return null;
+      real.push(bare);
+    }
+    // a stray piece of the signature above ("Sa" before the name) is not part of it
+    while (real.length >= 3 && real[0].length <= 2) real.shift();
+    if (real.length < 2 || JOB_TITLE.test(t)) return null;
+    return real.map((w, k) => ({ t: w, role: k === real.length - 1 ? "last" : k === 0 ? "first" : "middle" }));
+  }
   function detectInText(items, text, file, source, prev, prevLine, idCard = false) {
     const personal = !INSTITUTION.test(prev || "");
     // a licence or ID number: shaped like one (5 to 24 letters and digits, mostly digits or a
@@ -634,7 +660,7 @@ const PDFSwapPII = (() => {
       if (/1[-\s.]\s*$/.test(text.slice(0, m.index))) continue;
       addItem(items, "phone:" + area + m[3] + m[4], "phone", m[0], m[0], source, !TOLL_FREE.has(area)).files.add(file);
     }
-    for (m of text.matchAll(RX.email)) addItem(items, "email:" + m[0].toLowerCase(), "email", m[0], m[0], source, !GENERIC_EMAIL.test(m[0].split("@")[0])).files.add(file);
+    for (m of text.matchAll(RX.email)) addItem(items, "email:" + m[0].toLowerCase(), "email", m[0], m[0], source, true).files.add(file);
     // City, ST 12345: an address when the ZIP is a real ZIP of that state or the words before the
     // state code end in a real city there; the city is that longest real run of words
     const addCity = (printed, st) => {
@@ -678,8 +704,9 @@ const PDFSwapPII = (() => {
       addItem(items, "street:" + s.toUpperCase(), "street", s, s, source, personal).files.add(file);
     }
     for (const rx of [RX.unit, RX.pobox]) for (m of text.matchAll(rx)) addItem(items, "unit:" + m[0].toUpperCase(), "unit", m[0], m[0], source, personal).files.add(file);
-    const acct = ACCOUNT.exec(text) || (ACCOUNT_LABEL.test(prevLine || "") ? ACCOUNT_VALUE.exec(text) : null);
-    if (acct) { const v = acct[acct.length - 1]; if (/\d{3}/.test(v) && !/^\d{3}-\d{2}-\d{4}$|^\d{2}-\d{7}$/.test(v)) addItem(items, "acct:" + v, "acct", v, v, source, true).files.add(file); }
+    const accts = [...text.matchAll(new RegExp(ACCOUNT.source, "gi"))];
+    if (!accts.length && ACCOUNT_LABEL.test(prevLine || "")) { const mv = ACCOUNT_VALUE.exec(text); if (mv) accts.push(mv); }
+    for (const acct of accts) { const v = acct[acct.length - 1]; if (/\d{3}/.test(v) && !/^\d{3}-\d{2}-\d{4}$|^\d{2}-\d{7}$/.test(v)) addItem(items, "acct:" + v, "acct", v, v, source, true).files.add(file); }
     for (m of text.matchAll(RX.dob)) addItem(items, "dob:" + m[2], "dob", m[2], m[2], source, true).files.add(file);
   }
 
@@ -725,6 +752,14 @@ const PDFSwapPII = (() => {
     for (const { name, files } of clientFolders) {
       const toks = folderName(name);
       if (toks) for (const f of files) addPhrase(name, toks, f, "client folder name", null);
+    }
+    // handwriting found by where it sits (under a Name, Organization or Phone # header): each
+    // place is an item of its own, ticked unless it is an organization, whatever the readers read
+    for (const prof of profiles) for (const block of prof.blocks) for (const c of block.hands || []) {
+      const it = addItem(items, "hand:" + c.token, "hand", c.token, c.token, "handwriting under a " + c.header + " header", true);
+      it.files.add(prof.path); it.sightings = (it.sightings || 0) + 1;
+      it.hand = { kind: c.kind, len: c.len, how: "simulate" };
+      it.context = "Handwriting the readers cannot be trusted with: found under the " + c.header + " header.";
     }
     profiles.forEach((prof, pi) => {
       const file = prof.path;
@@ -788,6 +823,36 @@ const PDFSwapPII = (() => {
               addPhrase(above, toks, file, "name above an address", pi + ":" + bi + ":" + k);
             }
           }
+          // a name set where a letter sets one: above a street address (the recipient), or in a
+          // signature block (after "Sincerely," or above a job title, and "for <Name>" beside it).
+          // The place is the evidence, so a first name that is also a state ("Virginia") or a name
+          // no table holds is still the person's.
+          {
+            // the longest run of capitalized words: a signature's scribble read as a stray letter or
+            // two beside the name, or a "for" before it, is not part of it
+            const runsOf = line.match(/(?:\p{Lu}[\p{L}'’-]+\.?(?:\s+(?:\p{Lu}[\p{L}'’-]+|\p{Lu}\.?(?![\p{L}])))*)/gu) || [];
+            const seg = runsOf.sort((x, y) => y.length - x.length)[0] || line.trim();
+            const toks = positionalName(seg);
+            if (toks && toks.every((k) => ev.plausible(k.t) && !FORMISH.test(k.t))) {
+              const next = block.lines[li + 1] || "", before = block.lines[li - 1] || "";
+              const above = ADDRESS_LINE.test(next) || (block.lines[li + 2] && ADDRESS_LINE.test(block.lines[li + 2]) && !/\d/.test(next));
+              // a title below it, or below a "for <Name>" line that sits between
+              // (a title within three lines below, through short lines only, or a sign-off just above)
+              const ahead = [1, 2, 3].map((k) => block.lines[li + k] || "");
+              let titled = false;
+              for (const l2 of ahead) { if (JOB_TITLE.test(l2)) { titled = true; break; } if (l2.trim().split(/\s+/).length > 6 || ADDRESS_LINE.test(l2)) break; }
+              const signed = titled || SIGN_OFF.test(before.trim());
+              if (above || signed) addPhrase(seg, toks, file, above ? "name above an address" : "signature block", lineKey);
+            }
+          }
+          // a name set beside its office on one line ("Name, Secretary of State", "I, NAME, Secretary
+          // of State", "Name, Sole Incorporator"): the office is the evidence, so a name no table
+          // holds is still the person's
+          for (const mm of line.matchAll(/((?:\p{Lu}[\p{L}'’-]*\.?\s+){0,3}\p{Lu}[\p{L}'’-]*)\s*,\s*(?=\S)/gu)) {
+            if (!OFFICE.test(line.slice(mm.index + mm[0].length, mm.index + mm[0].length + 40))) continue;
+            const cand = mm[1].trim(), toks = positionalName(cand);
+            if (toks && toks.every((k) => !FORMISH.test(k.t))) addPhrase(cand, toks, file, "name beside a title", lineKey);
+          }
           if (block.where === "form field value" && block.lines.length === 1) {
             const toks = personPhrase(line, ev, true);
             if (toks) addPhrase(line, toks, file, "form field", lineKey);
@@ -800,6 +865,17 @@ const PDFSwapPII = (() => {
             const own = (bm[1].match(/[A-Za-z][A-Za-z0-9'’]*/g) || []).filter((w) => w.length > 1 && /^[A-Z]/.test(w)
               && !GENERIC_BUSINESS.has(w.toLowerCase()) && !NOT_NAME.has(stem(w)) && !LABEL_WORDS.has(stem(w)) && !(w.length === 2 && STATES.has(w)));
             if (own.length) addPhrase(phrase, own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
+          }
+          // a company a formation document names ("the name of the corporation is X, Inc.",
+          // "Certificate of Incorporation of X, Inc."), across a line break as the page wraps it:
+          // the document is its own evidence, so Inc and Corporation do not make it a public body
+          {
+            const pair = line + " " + (block.lines[li + 1] || "");
+            for (const cm of pair.matchAll(CORP_CTX)) {
+              const own = (cm[1].match(/[\p{L}][\p{L}0-9'’]*/gu) || []).filter((w) => w.length > 1
+                && !GENERIC_BUSINESS.has(w.toLowerCase()) && !NOT_NAME.has(stem(w)) && !LABEL_WORDS.has(stem(w)) && !(w.length === 2 && STATES.has(w.toUpperCase())));
+              if (own.length) addPhrase(cm[1].trim(), own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
+            }
           }
         });
       });
@@ -910,7 +986,7 @@ const PDFSwapPII = (() => {
         break;
       }
       case "street": case "unit": case "email": for (const f of new Set([...it.variants, it.display, it.display.toUpperCase()])) add(f, copyCase(f, rep)); break;
-      case "custom": case "acct": case "dob": case "iddate": add(it.display, rep); break;
+      case "custom": case "acct": case "dob": case "iddate": case "hand": add(it.display, rep); break;
       case "idnum": {
         // the number as printed, and run together (a form keeps it without its spaces or dashes)
         add(it.display, rep);
@@ -931,6 +1007,7 @@ const PDFSwapPII = (() => {
       it.ctx = new Map(); it.count = 0;
       for (const f of formsFor(it, it.display).keys()) rows.push({ id: rows.length, find: f, replace: f, item: it });
     }
+    // (handwriting is counted where it was found, not in any text)
     const prepared = E().prepareRows(rows);
     for (const prof of profiles) for (const part of prof.parts) {
       for (const [s, e, row] of E().findMatches(part.text, prepared)) {
@@ -945,7 +1022,9 @@ const PDFSwapPII = (() => {
         }
       }
     }
+    handCounts(items);
   }
+  function handCounts(items) { for (const it of items.values()) if (it.kind === "hand") it.count = it.sightings || 1; }
   function fontAt(runs, j) { let id = -1; for (let k = 0; k < runs.length; k += 2) { if (runs[k] > j) break; id = runs[k + 1]; } return id; }
 
   /** How well a stand-in fits everywhere the item is printed: null when some font that prints
@@ -1037,9 +1116,13 @@ const PDFSwapPII = (() => {
   function nameFor(it, used) {
     if (it.display.length === 1) {
       // another letter, and not another initial of the folder's (two initials never trade places)
-      const letters = "ABCDEFGHJKLMNPRSTW".split("").filter((c) => c !== it.display.toUpperCase());
+      // and of about the letter's own width: an S that becomes a W is half as wide again and runs
+      // over the spaces either side of it
+      const WIDTH = { A: 67, B: 67, C: 72, D: 72, E: 67, F: 61, G: 78, H: 72, I: 28, J: 50, K: 67, L: 56, M: 83, N: 72, O: 78, P: 67, R: 72, S: 67, T: 61, U: 72, V: 67, Z: 61 };
+      const own = WIDTH[it.display.toUpperCase()] || 67;
+      const letters = "ABCDEFGHJKLMNPRSTUZ".split("").filter((c) => c !== it.display.toUpperCase() && Math.abs(WIDTH[c] - own) <= 8);
       const free = letters.filter((c) => !TAKEN.has(c));
-      return copyCase(it.display, pick(free.length ? free : letters));
+      return copyCase(it.display, pick(free.length ? free : letters.length ? letters : ["R"]));
     }
     const w = it.display, roles = it.folderRoles && it.folderRoles.size ? it.folderRoles : it.roles || new Set();
     // a middle name is a first name; a surname list only for a word only ever seen as a surname
@@ -1057,6 +1140,27 @@ const PDFSwapPII = (() => {
     const male = it.gender < 0 || (!it.gender && (MALE_SET.has(lower) || (!known && /o$/.test(lower))));
     const firsts = female ? FEMALE_BY : male ? MALE_BY : FIRST_BY;
     return firstish ? wordFor(it, [firsts, FIRST_BY], used) : wordFor(it, [LAST_BY], used, surnames(w.length));
+  }
+  /** A stand-in for handwriting nobody could read: about as many characters as the cell holds,
+   * a real-looking name, phone number or business of that length. */
+  function handStandIn({ kind, len }, used) {
+    const L = Math.max(3, len || 8);
+    // a word of about n letters, never longer (a longer one would crowd the column)
+    const near = (by, n) => { for (const d of [0, -1, 1, -2, -3, 2]) { const pool = (by.get(n + d) || []).slice(0, 300).filter((c) => !used.has(c.toUpperCase()) && !TAKEN.has(c.toUpperCase())); if (pool.length) return pick(pool); } return null; };
+    const person = () => {
+      // first and last name about L characters together, the last a little longer
+      const total = Math.max(6, L), f = Math.max(3, Math.round((total - 1) * 0.45));
+      return (near(FIRST_BY, f) || "Dana") + " " + (near(LAST_BY, Math.max(3, total - 1 - f)) || "Marsh");
+    };
+    switch (kind) {
+      case "phone": { const area = ["206", "312", "415", "480", "502", "602", "614", "704", "816", "919"][rand(10)], ex = () => { for (;;) { const e = String(2 + rand(8)) + digits(2); if (e !== "555" && !/^.11$/.test(e)) return e; } };
+        return L <= 9 ? ex() + "-" + digits(4) : "(" + area + ") " + ex() + "-" + digits(4); }
+      case "organization": if (L <= 4) { const caps = "BCDFGHJKLMNPRSTVWZ"; return Array.from({ length: Math.max(2, L) }, () => caps[rand(caps.length)]).join(""); }
+        return L > 12 ? (near(BUSINESS_BY, L - 6) || near(STREET_BY, L - 6) || "Harbor") + " Group" : (near(BUSINESS_BY, L) || near(STREET_BY, L) || "Harbor");
+      case "email": return (near(FIRST_BY, 5) || "dana").toLowerCase() + "@" + (near(STREET_BY, Math.max(4, L - 12)) || "harbor").toLowerCase() + ".com";
+      case "address": return (100 + rand(8900)) + " " + (near(STREET_BY, Math.max(4, L - 8)) || "Maple") + " St";
+      default: return person();
+    }
   }
   const businessFor = (it, used) => wordFor(it, [BUSINESS_BY, STREET_BY], used, surnames(it.display.length));
 
@@ -1254,9 +1358,13 @@ const PDFSwapPII = (() => {
     for (const it of todo("zip")) giveOrKeep(it, zipFor(items, it));
     for (const it of todo("phone")) {
       const area = it.display.replace(/\D/g, "").slice(0, 3);
-      give(it, chooseMade(it, () => fromDigits(it.display, area + "55501" + digits(2)))
+      // an ordinary number in the same area code: exchange 200 to 999, never 555 (the fictional
+      // range reads as a stand-in at a glance) and never a service code (211, 311 ... 911)
+      const exchange = () => { for (;;) { const ex = String(2 + rand(8)) + digits(2); if (ex !== "555" && !/^.11$/.test(ex)) return ex; } };
+      give(it, chooseMade(it, () => fromDigits(it.display, area + exchange() + digits(4)))
         || chooseMade(it, () => fromDigits(it.display, area + dgNZ() + digits(6))));
     }
+    for (const it of todo("hand")) { give(it, handStandIn(it.hand || { kind: "name", len: 10 }, used)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
     for (const it of todo("unit")) give(it, chooseMade(it, () => it.display.replace(/\d+/g, (n) => randomDigitsLike(n))));
     for (const it of todo("street")) { give(it, chooseMade(it, () => streetLike(it.display), 200)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
     for (const it of todo("ssn4")) {
@@ -1336,7 +1444,18 @@ const PDFSwapPII = (() => {
         for (const [w, rep] of words) neu = neu.replace(new RegExp(w, "gi"), (m) => { hit = true; return copyCase(m, rep); });
         return hit ? neu : all ? pseudo(run) : run;
       });
-      give(it, runs(local, true).replace(/\d/g, () => String(rand(10))) + "@" + runs(domain, false));
+      // a mailbox like billing@ or info@ is the company's own word and stays; the company's domain
+      // is made up like any other business name, unless it is a mail provider's
+      const MAIL = /^(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|icloud|me|mac|aol|comcast|verizon|att|sbcglobal|cox|protonmail|proton|gmx|zoho|mail)$/i;
+      const labels = runs(domain, false).split(".");
+      if (labels.join(".").toLowerCase() === domain.toLowerCase() && labels.length >= 2 && !MAIL.test(labels[labels.length - 2])) {
+        // a word a company could be called: a street or a surname of the same length, kept with any
+        // kind word the domain ends in ("vet"), else a made-up one
+        const old = labels[labels.length - 2], kind = /(?:vet|law|cpa|tax|dental|realty|homes|group|llc|inc|co|bank|care|health|medical|clinic|legal|insurance|title|escrow)$/i.exec(old);
+        const stem = kind ? old.slice(0, -kind[0].length) : old, pool = (STREET_BY.get(stem.length) || LAST_BY.get(stem.length) || []).filter((w) => /^[a-z]+$/i.test(w));
+        labels[labels.length - 2] = (pool.length ? pick(pool).toLowerCase() : pseudo(stem)) + (kind ? kind[0] : "");
+      }
+      give(it, (GENERIC_EMAIL.test(local) ? local : runs(local, true).replace(/\d/g, () => String(rand(10)))) + "@" + labels.join("."));
     }
     return items;
   }
@@ -1367,9 +1486,9 @@ const PDFSwapPII = (() => {
   // ---------------------------------------------------------------- rows for the engine
   function allRows(items, phrases, custom = []) {
     const rows = [], seen = new Set();
-    const push = (find, replace, label) => {
+    const push = (find, replace, label, extra) => {
       if (!find || !replace || find === replace || seen.has(find)) return;
-      seen.add(find); rows.push({ id: rows.length + 1, find, replace, label });
+      seen.add(find); rows.push({ id: rows.length + 1, find, replace, label, ...(extra || {}) });
     };
     for (const c of custom) push(c.find, c.replace, "your swap");
     const nameMap = new Map();
@@ -1389,6 +1508,11 @@ const PDFSwapPII = (() => {
         for (const sep of [", ", ",", " ", ",  ", "  "]) push(f + sep + city.state, r + sep + (moved ? st.replacement : city.state), "city");
     }
     for (const it of items.values()) {
+      if (it.kind === "hand") {
+        // simulated in a handwriting face, or erased (then the stand-in is only a name for the row)
+        if (it.checked) push(it.display, it.hand && it.hand.how === "erase" ? "[erased]" : it.replacement, "handwriting", { hand: { how: it.hand && it.hand.how === "erase" ? "erase" : "simulate", kind: it.hand && it.hand.kind } });
+        continue;
+      }
       if (!it.checked || !it.replacement || it.kind === "state" || it.kind === "city") continue;
       if (WORDISH.has(it.kind)) nameMap.set(it.display.toUpperCase(), it.replacement);
       // a business's first word in small letters is an everyday word, but not in its web address
@@ -1406,7 +1530,9 @@ const PDFSwapPII = (() => {
     }
     // names written only inside the names they were found in
     for (const [text] of phrases) {
-      const neu = text.replace(/[\p{L}][\p{L}'’]*/gu, (w) => (nameMap.has(w.toUpperCase()) ? copyCase(w, nameMap.get(w.toUpperCase())) : w));
+      // a hyphenated surname is one word when the lists hold it so, and its parts when they do not
+      const one = (w) => (nameMap.has(w.toUpperCase()) ? copyCase(w, nameMap.get(w.toUpperCase())) : null);
+      const neu = text.replace(/[\p{L}][\p{L}'’-]*/gu, (w) => one(w) ?? (w.includes("-") ? w.split("-").map((q) => (q && one(q)) || q).join("-") : w));
       if (neu !== text) { push(text, neu, "name"); push(text.toUpperCase(), neu.toUpperCase(), "name"); }
     }
     return rows;
