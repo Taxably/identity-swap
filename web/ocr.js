@@ -1236,7 +1236,7 @@ const PDFSwapOCR = (() => {
           const b2 = between(sides[k - 1], sides[k], clip), a2 = cells[k - 1].neu, b3 = cells[k].neu, own = pairs.get(a2 + b3);
           // a pair the page never sets: the paper the first letter leaves after it and the second
           // before it, each worked out from every pair the page does set
-          want.push(own ? Math.round(median(own)) : optical !== null ? Math.round(optical - b2.side) : rsb.has(a2) && lsb.has(b3) ? Math.round(rsb.get(a2) + lsb.get(b3)) : gap);
+          want.push(own ? Math.round(median(own)) : rsb.has(a2) && lsb.has(b3) ? Math.round(optical === null ? rsb.get(a2) + lsb.get(b3) : (rsb.get(a2) + lsb.get(b3) + optical - b2.side) / 2) : optical === null ? gap : Math.round(optical - b2.side));
           least.push(Number.isFinite(b2.min) ? 1 - b2.min : -Infinity);
         }
         for (let k = 1; k < n; k++) want[k] = Math.max(want[k], least[k]);
@@ -1366,7 +1366,7 @@ const PDFSwapOCR = (() => {
       const back = await reader.read(gray, w, h, dpi, { rects: asks.map((a) => a.rect) });
       // a long word an italic face makes the reader slip on by a single letter still reads as that word
       const lev1 = (x, y) => { if (Math.abs(x.length - y.length) > 1) return false; let i = 0; while (i < x.length && i < y.length && x[i] === y[i]) i++; if (x.length === y.length) return x.slice(i + 1) === y.slice(i + 1); return x.length > y.length ? x.slice(i + 1) === y.slice(i) : x.slice(i) === y.slice(i + 1); };
-      const closeTo = (t, want) => { const core = want.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, ""); if (core.length < 7) return false; for (let n = core.length - 1; n <= core.length + 1; n++) for (let i = 0; i + n <= t.length; i++) if (lev1(t.slice(i, i + n), core)) return true; return false; };
+      const closeTo = (t, want) => { const core = want.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, ""); if (core.length < 5) return false; for (let n = core.length - 1; n <= core.length + 1; n++) for (let i = 0; i + n <= t.length; i++) if (lev1(t.slice(i, i + n), core)) return true; return false; };
       const squash = (t) => t.replace(/\s+/g, "").replace(/[“”„‟«»]/g, '"').replace(/[‘’‛]/g, "'").replace(/[COSVWXZ]/g, (c) => c.toLowerCase());
       asks.forEach((a, k) => {
         const want = squash(a.text);
@@ -1992,10 +1992,11 @@ const PDFSwapOCR = (() => {
       // the parts of one signature (an initial, a flourish, the surname) are one piece of writing
       const joined = [];
       for (const b of marks.slice().sort((p, q) => p[0] - q[0])) {
-        const near = joined.find((g) => Math.min(g.box[3], b[3]) > Math.max(g.box[1], b[1]) - 4 && b[0] - g.box[2] < 3 * Math.max(10, b[3] - b[1]) && g.box[0] - b[2] < 3 * Math.max(10, b[3] - b[1]));
+        const near = joined.find((g) => Math.min(g.box[3], b[3]) > Math.max(g.box[1], b[1]) - 4 && b[0] - g.box[2] < 6 * Math.max(10, b[3] - b[1]) && g.box[0] - b[2] < 6 * Math.max(10, b[3] - b[1]));
         if (near) { near.box = [Math.min(near.box[0], b[0]), Math.min(near.box[1], b[1]), Math.max(near.box[2], b[2]), Math.max(near.box[3], b[3])]; near.parts.push(b); } else joined.push({ box: b.slice(), parts: [b] });
       }
       const cands = joined.map((g) => ({ box: g.box, mark: true, parts: g.parts })).concat(wiped.map((b) => ({ box: b })), edits.filter((ed) => ed.covered && ed.occ.row.label === "name").map((ed) => ({ box: ed.boxes[0] })));
+      if (typeof window !== "undefined" && window.PDFSWAP_TRACE) console.log("TRACE sig printed=" + printed.map((q) => q.box.map(Math.round).join(",")).join("|") + " marks=" + marks.map((q) => q.map(Math.round).join(",")).join("|") + " cands=" + cands.map((q) => q.box.map(Math.round).join(",")).join("|") + " wiped=" + wiped.length);
       if (printed.length && cands.length) {
         const ready = svc.handFont ? await svc.handFont() : false, sr = seeded(img.w * 31 + img.h);
         const hit = (a, b) => Math.min(a[2], b[2]) > Math.max(a[0], b[0]) && Math.min(a[3], b[3]) > Math.max(a[1], b[1]);

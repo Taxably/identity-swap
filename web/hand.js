@@ -314,11 +314,11 @@ const PDFSwapHand = (() => {
   function sign(img, prep, dpi, box, text, { erase, rand, how = "simulate", family = "IdSwapHand" }) {
     const W = img.w, H = img.h;
     withoutRules(prep, W, H, dpi);
-    const clean = prep.clean, ink = (x, y) => clean[y * W + x] < 150;
+    const clean = prep.clean, ink = (x, y) => clean[y * W + x] < 150, raw = (x, y) => img.data[(y * W + x) * 4 + 1] < 150;
     let [x0, y0, x1, y1] = [Math.max(0, box[0]), Math.max(0, box[1]), Math.min(W, box[2]), Math.min(H, box[3])];
     // the line it was signed on: a row inked across nearly the whole width; the signature ends above it
     const rule = [];
-    for (let y = y0; y < Math.min(H, y1 + 8); y++) { let n = 0; for (let x = x0; x < x1; x++) if (ink(x, y)) n++; if (n >= 0.85 * (x1 - x0)) rule.push(y); }
+    for (let y = y0; y < Math.min(H, y1 + Math.max(8, Math.round((y1 - y0) * 1.2))); y++) { let n = 0; for (let x = x0; x < x1; x++) if (raw(x, y)) n++; if (n >= 0.85 * (x1 - x0)) rule.push(y); }
     if (rule.length) y1 = Math.min(y1, rule[0]);
     let a = x1, b = x0, t = y1, d2 = y0, n = 0;
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (ink(x, y)) { n++; if (x < a) a = x; if (x > b) b = x; if (y < t) t = y; if (y > d2) d2 = y; }
@@ -327,19 +327,25 @@ const PDFSwapHand = (() => {
     // flourish found, the surname read as text), so the box grows along it, within the line it
     // was signed on and across gaps no wider than half its height
     {
-      const gap = Math.max(14, Math.round((d2 - t) * 1.3)), tw0 = b - a;
+      const gap = Math.max(14, Math.round((d2 - t) * 2.5)), tw0 = b - a;
       let lo = Math.max(0, a - Math.round(tw0 * 1.5)), hi = Math.min(W - 1, b + Math.round(tw0 * 1.5));
       if (rule.length) {
         const ry = rule[0]; let l = Math.round((a + b) / 2), r = l;
-        while (l > 0 && (ink(l - 1, ry) || ink(l - 2, ry) || ink(l - 3, ry))) l--;
-        while (r < W - 1 && (ink(r + 1, ry) || ink(r + 2, ry) || ink(r + 3, ry))) r++;
-        lo = Math.max(lo, l); hi = Math.min(hi, r);
+        while (l > 0 && (raw(l - 1, ry) || raw(l - 2, ry) || raw(l - 3, ry))) l--;
+        while (r < W - 1 && (raw(r + 1, ry) || raw(r + 2, ry) || raw(r + 3, ry))) r++;
+        lo = l; hi = r;
       }
       const col = (x) => { for (let y = t; y <= d2; y++) if (ink(x, y)) return true; return false; };
       for (let x = b + 1, quiet = 0; x <= hi && quiet <= gap; x++) { if (col(x)) { b = x; quiet = 0; } else quiet++; }
       for (let x = a - 1, quiet = 0; x >= lo && quiet <= gap; x--) { if (col(x)) { a = x; quiet = 0; } else quiet++; }
+      // the surname stands taller than an initial: the box grows up (and down to the line) along ink
+      // too, as far as a blank band as high as a fifth of the writing
+      const row = (y) => { for (let x = a; x <= b; x++) if (ink(x, y)) return true; return false; }, bandMax = Math.max(6, Math.round((d2 - t) * 0.2));
+      for (let y = t - 1, quiet = 0; y >= Math.max(0, t - 3 * (d2 - t)) && quiet <= bandMax; y--) { if (row(y)) { t = y; quiet = 0; } else quiet++; }
+      for (let y = d2 + 1, quiet = 0; y < (rule.length ? rule[0] - 1 : y1) && quiet <= bandMax; y++) { if (row(y)) { d2 = y; quiet = 0; } else quiet++; }
       x0 = Math.min(x0, a); x1 = Math.max(x1, b + 1);
     }
+    if (globalThis.PDFSWAP_TRACE) console.log("TRACE signbox in=" + box.map(Math.round).join(",") + " rules=" + rule.length + " rule0=" + (rule[0] || 0) + " tight=" + [a, t, b, d2].join(",") + " ruleX=" + (typeof lo !== "undefined" ? lo : ""));
     const tight = [a, t, b + 1, d2 + 1], tw = tight[2] - tight[0], th = tight[3] - tight[1];
     const c = { kind: "signature", box: tight, rowH: th, dpi, ...describe(img.orig ? { data: img.orig, h: H, w: W } : img, clean, ink, tight, W) };
     c.colXh = Math.max(c.xh, 0.42 * th); c.colRight = Math.min(W, tight[2] + tw * 0.2);
