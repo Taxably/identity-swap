@@ -10,7 +10,7 @@ const PDFSwapDocling = (() => {
 
   // ---------------------------------------------------------------- the steps, as RapidOCR takes them
   // These functions also run inside the reader's worker, so each uses nothing but the others.
-  // RapidOCR 3.4.0's settings (config.yaml): a page longer than 2000 pixels is shrunk to fit, one
+  // RapidOCR 3.10's settings (config.yaml, unchanged from 3.4): a page longer than 2000 pixels is shrunk to fit, one
   // shorter than 736 across its short side grown towards it, both sides a multiple of 32; text where the
   // detector's map is over 0.3, a box kept when its mean is 0.5 or more and grown by 1.6; a line
   // kept when it reads with a mean confidence of 0.5 or more.
@@ -163,11 +163,21 @@ const PDFSwapDocling = (() => {
       const pts = [[u0, 0], [u1, 0], [u0, 2 * b.hh], [u1, 2 * b.hh]].map(([u, v]) => [ax + u * b.ux + v * vx, ay + u * b.uy + v * vy]);
       return [Math.floor(Math.min(...pts.map((q) => q[0]))), Math.floor(Math.min(...pts.map((q) => q[1]))), Math.ceil(Math.max(...pts.map((q) => q[0]))), Math.ceil(Math.max(...pts.map((q) => q[1])))];
     };
+    // two letters read side by side, with no space between them, that stand further apart than a
+    // space would part them are two words: PP-OCRv6 reads a line across a form's columns with no
+    // space where the columns part ("QUILLFEATHERSSN"). Letters in a word stand at most about 1.6
+    // gaps apart, letters a space parts 1.6 to 2.5, and those columns part 2.9 or more
+    const apart = (k) => k > 0 && k < at.length && !!chars[k - 1].c.trim() && !!chars[k].c.trim() && at[k] - at[k - 1] > 4.4 * half;
     const words = [];
     let word = null;
     chars.forEach((ch, k) => {
       if (!ch.c.trim()) { word = null; return; }
-      const u0 = Math.max(0, k > 0 ? (at[k - 1] + at[k]) / 2 : at[k] - half), u1 = Math.min(len, k + 1 < at.length ? (at[k] + at[k + 1]) / 2 : at[k] + half);
+      if (apart(k)) word = null;
+      // the first and last letters of a line, or of a word that stands apart, reach a whole gap
+      // out: a wide letter (an M, a W) is wider than the gap between letters' middles, and what
+      // is painted must take all its ink
+      const u0 = Math.max(0, k > 0 && !apart(k) ? (at[k - 1] + at[k]) / 2 : at[k] - 2 * half);
+      const u1 = Math.min(len, k + 1 < at.length && !apart(k + 1) ? (at[k] + at[k + 1]) / 2 : at[k] + 2 * half);
       if (!word) { word = { syms: [] }; words.push(word); }
       word.syms.push({ c: ch.c, conf: Math.round(ch.p * 100), box: aabb(u0, u1), dl: true });
     });

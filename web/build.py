@@ -63,9 +63,9 @@ OCR_MODEL = ("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz", "45b4cb
 DL_ORT = ("onnxruntime-web/dist/ort.wasm.bundle.min.mjs", "e53392ea5f0e654acf1866c16564b340661ed5d238f692c3c2bd40b940f924a2")
 DL_GLUE = ("onnxruntime-web/dist/ort-wasm-simd-threaded.mjs", "30dd851d9c00622940500f71ddd2ff8820c5cb65270816080175b958705385a8")
 DL_WASM = ("onnxruntime-web/dist/ort-wasm-simd-threaded.wasm", "71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4")
-DL_DET = ("ch_PP-OCRv5_mobile_det.onnx", "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae")
-DL_REC = ("en_PP-OCRv5_rec_mobile_infer.onnx", "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8")
-DL_KEYS = ("ppocrv5_en_dict.txt", "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6")
+DL_DET = ("PP-OCRv6_det_small.onnx", "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f")
+DL_REC = ("PP-OCRv6_rec_small.onnx", "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884")
+DL_KEYS = ("ppocrv6_dict.txt", "f7aa897ca828a4c7c9e2739c30f9161a33306d532f020bcdb91dcfb664a5507e")
 # the handwriting face that writes a stand-in over handwriting (Kalam, SIL OFL 1.1), kept in this repository
 HAND_FONT = ("fonts/Kalam-Regular.ttf", "57cecb63d4608019371954274ae1d8c397764debd5b19d4a33c1efa4dc923c0b")
 HAND_LICENCE = ("fonts/Kalam-OFL.txt", "f62ef357d3a1c3d27edd35a6e1ba350e8a8d13499797964eeadefbf0b3b15d1f")

@@ -29,6 +29,12 @@ the page puts the real details back in. See [Swapping text for an AI chat](#swap
   "Consulting LLC"). Banks, brokerages, universities and other institutions are left as printed.
 - Driver licences and ID cards: the photo and its faint copy become a plain silhouette, and the
   name, licence number, birth date, issue and expiry dates, address and DD number are swapped
+- Health insurance cards: the member, every dependent the card lists, the member ID, the group
+  number and the employer the plan is written for are swapped. The insurer's phone numbers, claims
+  addresses, RxBIN, payer ID and plan name are left as printed. A name the scan read poorly
+  beside the member's line is swapped as another member of the family.
+- The barcode on a licence or a health card is blanked out, because it holds what the card prints
+  and cannot be swapped
 
 A stand-in is never one of the folder's own values, so no client's real name or ZIP turns up as
 another client's stand-in. Names come from the Census Bureau's and the Social Security
@@ -78,9 +84,9 @@ forbids every request. No AI service is used, and no file is uploaded anywhere.
 Scanned pages and photos are read by two engines, both inside the page:
 
 - Tesseract, the open-source text recognition engine, whose letter boxes the repainting uses.
-- Docling's OCR engine: RapidOCR's PP-OCRv5 models (a text detector and an English recogniser,
-  from PaddleOCR), run by ONNX Runtime's WebAssembly build with the same steps and settings
-  RapidOCR uses. Docling itself is a Python library and cannot run in a browser; this is the OCR
+- Docling's OCR engine: the PP-OCRv6 small models (a text detector and a recogniser, from
+  PaddleOCR) that docling 2.159 reads scans with through RapidOCR 3.10, run by ONNX Runtime's
+  WebAssembly build with the same steps and settings RapidOCR uses. Docling itself is a Python library and cannot run in a browser; this is the OCR
   engine it reads pages with. Whatever it reads that Tesseract missed or misread is searched and
   swapped, and the read-back after painting is searched with both.
 
@@ -295,7 +301,7 @@ Read the report's notes. Three of them mean the copy may still hold something of
 | `web/pii.js` | Finds personal information and chooses each stand-in |
 | `web/ocr.js` | Reads scanned pages and photos, and repaints them; draws PDF pages and reads what they show |
 | `web/docling.js` | Docling's OCR engine: RapidOCR's PP-OCR detection and recognition steps on ONNX Runtime |
-| `web/fetch_docling_models.py` | Downloads the PP-OCRv5 models from RapidOCR's model store, checked against pinned SHA-256s |
+| `web/fetch_docling_models.py` | Downloads the PP-OCRv6 models from RapidOCR's model store, checked against pinned SHA-256s |
 | `web/docling-LICENSES.txt` | Licences of ONNX Runtime (and its third-party parts), the PP-OCR models and RapidOCR |
 | `web/faces.js` | Finds the photo and its faint copy on an ID card |
 | `web/pictures.js` | Reads and writes JPEG, PNG, WebP, TIFF, HEIC, GIF and BMP |
@@ -330,7 +336,7 @@ python web/build.py --libs node_modules --models ocr-models
 
 `build.py` checks every library file against a pinned SHA-256 before it goes in, and puts each
 library's licence into the page with it. The OCR engines' WebAssembly and their models go in
-as base64, most of them gzipped (the page is about 34 MB). A test fails if `identity-swap.html` does not carry every source as it now is, so
+as base64, most of them gzipped (the page is about 55 MB). A test fails if `identity-swap.html` does not carry every source as it now is, so
 rebuild after any change under `web/`.
 
 `names.js` and `places.js` are written from public data, and each input is checked against a
@@ -378,6 +384,9 @@ needed. They check:
 - a driver licence loses its photo, its faint copy and every detail, and the same card faxed so
   dark that its faint copy is a few blots loses every one of them
   (`test_the_identity_swap_replaces_an_id_cards_photo_and_details.py`)
+- a health insurance card loses its member, dependents, member ID, group number, employer and
+  barcode, and keeps its insurer's phone numbers, claims address and pharmacy numbers
+  (`test_the_identity_swap_swaps_a_health_insurance_card.py`)
 
 ## Third-party components
 
@@ -397,7 +406,7 @@ are inside it (search the page source for `====`):
 | tesseract.js-core 7.0.0 (Tesseract, Leptonica, libpng, LibTIFF, libwebp, zlib, libjpeg) | Apache-2.0 and each part's own licence, in `web/ocr-LICENSES.txt` |
 | Tesseract's English model (tessdata_best), packaged by @tesseract.js-data/eng 1.0.0 | Apache-2.0; the package MIT |
 | ONNX Runtime Web 1.22.0 (onnxruntime-web) | MIT, with its third-party notices, in `web/docling-LICENSES.txt` |
-| PP-OCRv5 mobile detector and English recogniser (PaddleOCR), in RapidOCR 3.4.0's ONNX form | Apache-2.0, in `web/docling-LICENSES.txt` |
+| PP-OCRv6 small detector and recogniser (PaddleOCR), in RapidOCR 3.10.0's ONNX form | Apache-2.0, in `web/docling-LICENSES.txt` |
 | zipcodes 1.2.0 (the ZIP table in `places.js`) | MIT, in `web/places-LICENSE.txt` |
 | Census Bureau and SSA name tables (`names.js`) | Public domain |
 | dwyl english-words | The Unlicense |

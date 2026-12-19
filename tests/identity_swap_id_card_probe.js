@@ -58,7 +58,7 @@ const P = globalThis.PDFSwapPII;
     if (!st || !st.pictures) continue;
     const pic = st.pictures[0];
     const r = results.find((x) => x.path === f.path);
-    const out = { path: f.path, idCard: !!pic.res.idCard, photos: (pic.res.photos || []).map((b) => ({ box: b.slice(0, 4), faint: !!b.faint, under: !!b.under })), text: O.pageText(pic.res).map((l) => l.text).join("\n"),
+    const out = { path: f.path, idCard: !!pic.res.idCard, healthCard: !!pic.res.healthCard, barcodes: pic.res.barcodes || [], photos: (pic.res.photos || []).map((b) => ({ box: b.slice(0, 4), faint: !!b.faint, under: !!b.under })), text: O.pageText(pic.res).map((l) => l.text).join("\n"),
       result: r.result, why: r.why, warnings: r.warnings, checks: r.checks.map((c) => ({ name: c.name, passed: c.passed, detail: c.detail || "" })),
       occurrences: r.occurrences.map((o) => ({ find: o.row.find, replaced: o.replaced, boxes: o.boxes })) };
     const dest = Object.entries(written).find(([rel]) => rel.endsWith(path.basename(f.path)));

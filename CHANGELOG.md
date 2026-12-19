@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 (2026-12-18)
+
+**Health insurance cards, and docling 2.159.**
+- A health insurance card is recognised by what it prints (Member ID, Group Number, RxBIN,
+  Payer ID and the like). The member, the dependents it lists, the member ID, the group number and
+  the employer are swapped. The insurer's phones, claims addresses and pharmacy numbers are kept.
+- A dependent's name the scan read poorly, beside a member's line, is swapped as a family member.
+- The barcode on a licence or health card is blanked, and the report says so.
+- A value only docling's reader read is painted even where a tall box of Tesseract's grazes it, and
+  the first and last letters of such a line are taken whole.
+- A business name stops at a wide gap: the cell beside it is not part of the name.
+- Words docling's reader reads with no space between them, where they stand a column apart
+  ("QUILLFEATHERSSN"), are taken as two words.
+- Docling's OCR engine runs the PP-OCRv6 small models that docling 2.159 uses (RapidOCR 3.10),
+  in place of PP-OCRv5 mobile. They read names on a card the older models misread, and score
+  higher on the OCR bench (90.4 against 89.2), about 30% slower. The page grows from about 34 MB
+  to 55 MB. The companion pins docling 2.159.1.
+
 ## 1.2.0 (2026-12-10)
 
 **Scans and handwriting.**

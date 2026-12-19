@@ -553,6 +553,52 @@ const PDFSwapPII = (() => {
     if (words.length > 6 || !words.every((w) => /^[A-Z&+]/.test(w) || /^(?:and|of|the)$/.test(w))) return null;
     return name;
   }
+  // ---------------------------------------------------------------- health insurance cards
+  /** A health plan's ID card (a medical, dental, vision or drug card): told by the words only such
+   * cards print. Four of them, two of those a card's own (its pharmacy numbers, its member and
+   * group labels, its network columns); a 1095 or an EOB prints "plan" and "coverage" but none of
+   * a card's pharmacy lines. */
+  const HEALTH_SIGNS = [
+    [/\bRx\s?BIN\b/i, 1], [/\bRx\s?PCN\b/i, 1], [/\bRx\s?(?:GRP|GROUP)\b/i, 1], [/\bPayer\s*(?:ID|#)/i, 1],
+    [/\b(?:Member|Subscriber|Enrollee)\s*(?:ID|#|No\.?|Number|Name)\b/i, 1], [/(?<![A-Za-z])(?:Group|Grp)\s*(?:Number|No\.?|Num|#|ID)\b/i, 1],
+    [/(?<![A-Za-z])(?:INN|OON)\b|\bIn-?Network\b|\bOut-?of-?Network\b/i, 1], [/\bPCP\b/, 1], [/\bFor (?:Members|Providers|Pharmacists)\b/i, 1],
+    [/\bDependents?\b/i, 0], [/\bCo-?pays?\b/i, 0], [/\bDeductible\b|(?<![A-Za-z])DED\b/i, 0], [/(?<![A-Za-z])(?:PPO|HMO|EPO|HDHP|HSA|POS)(?![A-Za-z])/, 0],
+    [/\b(?:Medical|Health|Dental|Vision|Insurance)\s+(?:ID\s+)?Card\b|\bID\s+Card\b/i, 0], [/\bUnderwritten by\b|\bAdministered by\b/i, 0], [/\bClaims\b/i, 0], [/\bEff(?:ective)?\.?\s*(?:Dt|Date)\b/i, 0],
+  ];
+  function isHealthCard(lines) {
+    const text = lines.join("\n");
+    let all = 0, own = 0;
+    for (const [rx, mine] of HEALTH_SIGNS) if (rx.test(text)) { all++; own += mine; }
+    return all >= 4 && own >= 2;
+  }
+  // an insurer, a pharmacy benefit manager, a plan or a public programme: what a card prints of the
+  // plan names no one ("Summit Choice Plus-HSA", "Underwritten by ... Insurance Company")
+  const INSURER = /\b(?:insurance|assurance|health|healthcare|care\b|medical|dental|vision|pharmac|optum|caremark|express scripts|aetna|cigna|humana|anthem|kaiser|blue\s*(?:cross|shield)|unitedhealth|united|medicare|medicaid|tricare|plan\b|plans\b|benefits?\b|choice|network|mutual|university|college|bank|department|county|state of)/i;
+  // a person named on a card by the card's own label: "Member: TOMAS K WEXLER", "Subscriber Name:"
+  const CARD_PERSON = /\b(?:member|subscriber|enrollee|card ?holder|insured|primary|employee|patient|beneficiary|name)(?:['’]s)?(?:\s+name)?\s*:\s*(.+)$/i;
+  // a card's title with its holder's name: "Tomas Wexler's Medical ID Card", "Jane Doe's Plan"
+  const CARD_OWNER = /((?:\p{Lu}[\p{L}'’-]*\.?\s+){1,3}\p{Lu}[\p{L}-]*)['’]s\s+(?:medical|health|dental|vision|insurance|member|id|pharmacy|prescription|benefits?|plan|coverage|card)\b/giu;
+  // the head of a card's list of the people it covers
+  const CARD_LIST = /\b(?:dependents?|covered (?:members|persons|individuals)|enrollees|family members|members covered)\b/i;
+  // the member's own number, and the group (the employer's plan) it belongs to. Not the plan's
+  // pharmacy numbers (RxBIN, RxPCN, RxGrp) or the insurer's payer ID: those name the insurer
+  // a scan's stray marks the reader puts between a label and its value ("Group Number: ~~ 512 377")
+  const CARD_NOISE = "(?:[~_|=»«]+\\s*)?";
+  const CARD_ID_VALUE = CARD_NOISE + "([A-Z]{0,4}\\d[A-Z0-9-]*(?: \\d{2,}(?![A-Za-z0-9]))*)(?![A-Za-z0-9])";
+  const MEMBER_ID = new RegExp("\\b(?:member|subscriber|enrollee|insured|identification|beneficiary|policy(?:holder)?|patient|medicaid|medicare)\\s*(?:id(?:entification)?|#|no\\.?|number|num)(?:\\s*(?:number|no\\.?|#))?\\s*[:#.]?\\s*" + CARD_ID_VALUE, "gi");
+  const CARD_BARE_ID = new RegExp("(?<![A-Za-z])(?<!payer\\s{0,2})(?<!rx\\s?)ID\\s*(?:#|no\\.?|number)?\\s*[:#]\\s*" + CARD_ID_VALUE, "gi");
+  const GROUP_ID = new RegExp("(?<![A-Za-z])(?<!rx\\s?)(?:group|grp)\\s*(?:number|no\\.?|num|#|id)?\\s*[:#.]?\\s*" + CARD_ID_VALUE, "gi");
+  const CARD_ID_LABEL = /\b(?:member|subscriber|enrollee|group|grp)\s*(?:id|#|no\.?|number)\s*:?\s*$/i;
+  /** A card's cell as a name could be in it: a scan's border read as a stray mark or letter before
+   * it ("i LE WAX ER", "| OWEN T WEXLER") is not part of it, nor the next cell after a wide gap. */
+  function cardCell(line) {
+    let t = line.split(/\s{3,}|\t/).find((c) => /\p{L}{2}/u.test(c)) || "";
+    t = t.replace(/^[^\p{L}]+/u, "").trim();
+    // a lone letter before two words or more is the border's mark, not an initial
+    const m = /^(\p{L})\s+(\p{Lu}[\p{L}'’-]+(?:\s+\S+)+)$/u.exec(t);
+    return m ? m[2] : t;
+  }
+
   /** What a folder's own text says about its words: which are everyday words (written in
    * lowercase somewhere), and so which are evidence of a name. */
   function evidence(profiles, clientFolders) {
@@ -603,8 +649,10 @@ const PDFSwapPII = (() => {
     if (real.length < 2 || JOB_TITLE.test(t)) return null;
     return real.map((w, k) => ({ t: w, role: k === real.length - 1 ? "last" : k === 0 ? "first" : "middle" }));
   }
-  function detectInText(items, text, file, source, prev, prevLine, idCard = false) {
-    const personal = !INSTITUTION.test(prev || "");
+  function detectInText(items, text, file, source, prev, prevLine, idCard = false, card = false) {
+    // a health card prints only the insurer's addresses and phones (where to send a claim, whom to
+    // call): found, so a client's own is still swapped where it also appears, but left unticked
+    const personal = !card && !INSTITUTION.test(prev || "");
     // a licence or ID number: shaped like one (5 to 24 letters and digits, mostly digits or a
     // letter then digits), never a date
     const idNumber = (v) => {
@@ -658,7 +706,7 @@ const PDFSwapPII = (() => {
     for (m of text.matchAll(RX.phone)) {
       const area = m[1] || m[2];
       if (/1[-\s.]\s*$/.test(text.slice(0, m.index))) continue;
-      addItem(items, "phone:" + area + m[3] + m[4], "phone", m[0], m[0], source, !TOLL_FREE.has(area)).files.add(file);
+      addItem(items, "phone:" + area + m[3] + m[4], "phone", m[0], m[0], source, !card && !TOLL_FREE.has(area)).files.add(file);
     }
     for (m of text.matchAll(RX.email)) addItem(items, "email:" + m[0].toLowerCase(), "email", m[0], m[0], source, true).files.add(file);
     // City, ST 12345: an address when the ZIP is a real ZIP of that state or the words before the
@@ -708,6 +756,21 @@ const PDFSwapPII = (() => {
     if (!accts.length && ACCOUNT_LABEL.test(prevLine || "")) { const mv = ACCOUNT_VALUE.exec(text); if (mv) accts.push(mv); }
     for (const acct of accts) { const v = acct[acct.length - 1]; if (/\d{3}/.test(v) && !/^\d{3}-\d{2}-\d{4}$|^\d{2}-\d{7}$/.test(v)) addItem(items, "acct:" + v, "acct", v, v, source, true).files.add(file); }
     for (m of text.matchAll(RX.dob)) addItem(items, "dob:" + m[2], "dob", m[2], m[2], source, true).files.add(file);
+    // a health card's member ID and group number, however the reader spaced them ("512 377"):
+    // one item, its key the number run together
+    if (card) {
+      const take = (v) => {
+        v = v.trim();
+        const bare = v.replace(/[ -]/g, "");
+        if (bare.length < 5 || bare.length > 20 || (bare.match(/\d/g) || []).length < 4 || /^\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}$/.test(v)) return;
+        if (items.has("ssn:" + bare) || items.has("phone:" + bare)) return;
+        const it = addItem(items, "idnum:" + bare.toUpperCase(), "idnum", items.get("idnum:" + bare.toUpperCase())?.display || v, v, source, true);
+        it.files.add(file); it.card = true;
+      };
+      for (const rx of [MEMBER_ID, CARD_BARE_ID, GROUP_ID]) for (const mm of text.matchAll(rx)) take(mm[1]);
+      // the label at the end of one line, its number at the start of the next
+      if (CARD_ID_LABEL.test(prevLine || "")) { const mv = /^\W*([A-Z]{0,4}\d[A-Z0-9-]*)(?![A-Za-z0-9])/i.exec(text); if (mv) take(mv[1]); }
+    }
   }
 
   /** Finds everything, over every file's page text, form values, and the client folder names. */
@@ -764,9 +827,43 @@ const PDFSwapPII = (() => {
     profiles.forEach((prof, pi) => {
       const file = prof.path;
       prof.blocks.forEach((block, bi) => {
+        // a health plan's ID card: its holder's surname (from "Member: NAME" or "NAME's Medical ID
+        // Card") makes every "First M SURNAME" on it one of the family it covers
+        const card = block.healthCard ?? isHealthCard(block.lines);
+        let cardEv = ev;
+        const cardName = (cell) => {
+          const toks = positionalName(cell);
+          return toks && toks.every((k) => ev.plausible(k.t) && !FORMISH.test(k.t)) && !INSURER.test(cell) ? toks : null;
+        };
+        const holders = (line) => {
+          const out = [], lab = CARD_PERSON.exec(line);
+          if (lab) out.push(cardCell(lab[1]).split(NEXT_FIELD)[0].trim());
+          for (const om of line.matchAll(CARD_OWNER)) out.push(om[1].trim());
+          return out;
+        };
+        if (card) {
+          const fam = new Set(ev.family);
+          for (const line of block.lines) for (const c of holders(line)) for (const k of cardName(c) || []) if (k.role === "last") fam.add(k.t.toLowerCase());
+          cardEv = { ...ev, family: fam };
+        }
         block.lines.forEach((line, li) => {
           const lineKey = pi + ":" + bi + ":" + li;
-          detectInText(items, line, file, block.where, block.lines.slice(Math.max(0, li - 3), li).join(" "), block.lines[li - 1], !!block.idCard);
+          detectInText(items, line, file, block.where, block.lines.slice(Math.max(0, li - 3), li).join(" "), block.lines[li - 1], !!block.idCard, card);
+          if (card) {
+            for (const c of holders(line)) { const toks = cardName(c); if (toks) addPhrase(c, toks, file, "a health card's member", lineKey); }
+            // the people the card covers, one to a line under "Dependents" (the first cell of each:
+            // the card's other column runs beside them)
+            const head = CARD_LIST.exec(line);
+            if (head) {
+              const own = cardCell(line.slice(head.index + head[0].length).replace(/^\s*:?/, ""));
+              const toks0 = own && cardName(own);
+              if (toks0) addPhrase(own, toks0, file, "a health card's list of members", lineKey);
+              for (let k = li + 1; k <= Math.min(block.lines.length - 1, li + 8); k++) {
+                const cell = cardCell(block.lines[k]), toks = cell && cardName(cell);
+                if (toks) addPhrase(cell, toks, file, "a health card's list of members", pi + ":" + bi + ":" + k);
+              }
+            }
+          }
           // an ID card's name lines, numbered as the card standard numbers them: "1" the family
           // name, "2" the given names (with "LN" and "FN" the way some states print them)
           if (block.idCard) {
@@ -793,7 +890,7 @@ const PDFSwapPII = (() => {
           // a first name written beside the family's surname anywhere in a sentence ("we have
           // Juniper Halvorsen and Oskar Halvorsen as dependents"): the folder says which word is
           // the surname, so the word before it is a first name, and a letter between them an initial
-          for (const fam of familyNames(line, ev)) addPhrase(fam.text, fam.toks, file, "a name beside the family's surname", lineKey);
+          for (const fam of familyNames(line, cardEv)) addPhrase(fam.text, fam.toks, file, "a name beside the family's surname", lineKey);
           // an employer or payer named without LLC or Inc: on the line after "Employer's name",
           // or after "Employer:"; up to the first comma, so its address stays an address
           const payer = payerLine(line, block.lines[li - 1]);
@@ -860,8 +957,13 @@ const PDFSwapPII = (() => {
           // a business: its own words before LLC, Inc and the like; what kind of business it is
           // ("Consulting", "Services") and its legal form stay as printed
           for (const bm of line.matchAll(BUSINESS)) {
-            const phrase = bm[0].trim();
-            if (INSTITUTION.test(phrase)) continue;
+            // a name stays inside its own cell: what a wide gap parts from it is another cell
+            // ("LE WAX ER   Brightwater Holdings, Inc." as a card scan reads)
+            const phrase = bm[0].split(/\s{2,}|\t/).pop().trim();
+            bm[1] = phrase.slice(0, phrase.length - bm[2].length);
+            // on a health card a company that is not the insurer is the holder's employer, the
+            // group the plan is written for ("Brightwater Holdings, Inc."), Inc or not
+            if (card ? INSURER.test(phrase) : INSTITUTION.test(phrase)) continue;
             const own = (bm[1].match(/[A-Za-z][A-Za-z0-9'’]*/g) || []).filter((w) => w.length > 1 && /^[A-Z]/.test(w)
               && !GENERIC_BUSINESS.has(w.toLowerCase()) && !NOT_NAME.has(stem(w)) && !LABEL_WORDS.has(stem(w)) && !(w.length === 2 && STATES.has(w)));
             if (own.length) addPhrase(phrase, own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
@@ -877,6 +979,22 @@ const PDFSwapPII = (() => {
               if (own.length) addPhrase(cm[1].trim(), own.map((t, k) => ({ t, role: "business", lead: k === 0 })), file, "business name", lineKey, "business");
             }
           }
+        });
+        // a card's list read poorly: a line of capitals right beside a member's line, in the same
+        // column, is a member too, whatever the reader made of it ("LE WAX ER" for a name it lost).
+        // Where its words read as a name it is one; otherwise the line as read is swapped whole for
+        // a stand-in member of the same family, and painted where the reader saw it
+        if (card) block.lines.forEach((line, li) => {
+          const key = pi + ":" + bi + ":" + li, cell = cardCell(line);
+          const caps = (c) => /^\p{Lu}[\p{Lu}'’-]*(?:\s+\p{Lu}[\p{Lu}'’.-]*){1,3}$/u.test(c) && c.length <= 40;
+          if (nameLines.has(key) || !caps(cell) || INSURER.test(cell) || (cell.match(WORDS) || []).some((w) => LABEL_WORDS.has(stem(w)) || FORMISH.test(w) || GENERIC_BUSINESS.has(w.toLowerCase()))) return;
+          if (![li - 1, li + 1].some((k) => nameLines.has(pi + ":" + bi + ":" + k) && caps(cardCell(block.lines[k] || "")))) return;
+          const toks = cardName(cell);
+          if (toks) { addPhrase(cell, toks, file, "a health card's list of members", key); return; }
+          const it = addItem(items, "cardname:" + cell.toUpperCase(), "cardname", cell, cell, "a health card's list of members, read poorly", true);
+          it.files.add(file);
+          it.family = [...cardEv.family].filter((f) => !ev.family.has(f));
+          it.context = "A line of the card's list of members that the readers could not read as a name: swapped whole.";
         });
       });
     });
@@ -986,12 +1104,19 @@ const PDFSwapPII = (() => {
         break;
       }
       case "street": case "unit": case "email": for (const f of new Set([...it.variants, it.display, it.display.toUpperCase()])) add(f, copyCase(f, rep)); break;
-      case "custom": case "acct": case "dob": case "iddate": case "hand": add(it.display, rep); break;
+      case "custom": case "acct": case "dob": case "iddate": case "hand": case "cardname": add(it.display, rep); break;
       case "idnum": {
         // the number as printed, and run together (a form keeps it without its spaces or dashes)
         add(it.display, rep);
         const bare = it.display.replace(/[ -]/g, ""), rb = rep.replace(/[ -]/g, "");
         if (bare.length === it.display.length || bare.length === rb.length) add(bare, rb);
+        // each other way it was printed or read ("512 377" beside "512377"), its stand-in spaced alike
+        for (const v of it.variants) {
+          const run = v.replace(/[ -]/g, "");
+          if (v === it.display || run.length !== rb.length) continue;
+          let k = 0;
+          add(v, v.replace(/[A-Za-z0-9]/g, () => rb[k++]));
+        }
         break;
       }
       default: for (const f of new Set([...it.variants, it.display])) add(f, fromDigits(f, rep.replace(/\D/g, "")));
@@ -1340,6 +1465,20 @@ const PDFSwapPII = (() => {
     const give = (it, value) => { it.replacement = value; if (value) TAKEN.add(value.toUpperCase()); };
     const todo = (kind) => all.filter((i) => i.kind === kind && !i.replacement);
     for (const it of todo("name")) { give(it, nameFor(it, used)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
+    // a member of a health card's list the readers could not read: a stand-in member of the
+    // same family, first name, initial and the family's stand-in surname, as long as the line was
+    for (const it of todo("cardname")) {
+      const words = it.display.split(/\s+/);
+      const fam = (it.family || []).map((f) => items.get("name:" + f.toUpperCase())).find((o) => o && o.replacement);
+      give(it, chooseMade(it, () => {
+        const last = fam ? fam.replacement : pick(LAST_BY.get(words[words.length - 1].length) || LAST_GEN);
+        const room = Math.max(3, it.display.length - last.length - (words.length >= 3 ? 3 : 1));
+        const first = pick(FIRST_BY.get(room) || FIRST_BY.get(room - 1) || FIRST_BY.get(room + 1) || FEMALE_GEN);
+        const neu = [first, words.length >= 3 ? "ACEFHJKLMNPRT"[rand(13)] : null, last].filter(Boolean).join(" ");
+        return it.display === it.display.toUpperCase() ? neu.toUpperCase() : neu;
+      }));
+      if (it.replacement) used.add(it.replacement.toUpperCase());
+    }
     for (const it of todo("business")) { give(it, businessFor(it, used)); if (it.replacement) used.add(it.replacement.toUpperCase()); }
     for (const it of todo("state")) give(it, stateFor(it));
     // a value kept on purpose has itself as its stand-in, and says so
@@ -1558,7 +1697,7 @@ const PDFSwapPII = (() => {
   const firstName = (w) => FIRST_SET.has(w.toLowerCase());
   const surname = (w) => LAST_SET.has(w.toLowerCase());
 
-  return { profile, textProfile, detect, attachContexts, generate, regenerate, follow, formsFor, fit, FITS, allRows, folderName, realCity, cityKey, renamePath, copyCase, nameTokens, pseudo, plainName, firstName, surname, institution: (t) => INSTITUTION.test(t), lists: { FIRST, LAST, STREET } };
+  return { profile, textProfile, detect, attachContexts, generate, regenerate, follow, formsFor, fit, FITS, allRows, folderName, realCity, cityKey, renamePath, copyCase, nameTokens, pseudo, plainName, firstName, surname, institution: (t) => INSTITUTION.test(t), isHealthCard, lists: { FIRST, LAST, STREET } };
 })();
 globalThis.PDFSwapPII = PDFSwapPII;
 if (typeof module !== "undefined") module.exports = PDFSwapPII;
