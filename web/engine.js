@@ -1065,7 +1065,7 @@ const PDFSwapEngine = (() => {
     let changed = occurrences.some((o) => o.replaced && !o.part);
     for (const part of model.parts) if (await apply(part)) changed = true;
     const textApprox = new Set(occurrences.filter((o) => o.approx).map((o) => o.page));
-    const result = { occurrences, output: null, before, swappedSpans, pageCount: model.pages.length, textApprox, pictureChecks: painted ? painted.checks : [], warnings: painted ? painted.warnings : [], extraAllowed: painted ? painted.extraAllowed || [] : [] };
+    const result = { occurrences, output: null, before, swappedSpans, pageCount: model.pages.length, textApprox, pictureChecks: painted ? painted.checks : [], warnings: painted ? painted.warnings : [], extraAllowed: painted ? painted.extraAllowed || [] : [], extraCleared: painted ? painted.extraCleared || [] : [] };
     if (painted && painted.changed) {
       changed = true;
       // a page's thumbnail is a small picture of the page as it was
@@ -1190,6 +1190,11 @@ const PDFSwapEngine = (() => {
     // writing on a scan erased by choice
     for (const [page, box] of res.extraAllowed || []) allow(page, box);
     res.allowed = allowed;
+    // of those, the places left blank on purpose (a scan's barcode, a value blanked rather than
+    // drawn, writing erased by choice): no ink is asked of them
+    const cleared = new Map();
+    for (const [page, box] of res.extraCleared || []) { if (!cleared.has(page)) cleared.set(page, []); cleared.get(page).push(box); }
+    res.cleared = cleared;
     return checks;
   }
 

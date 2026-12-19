@@ -104,8 +104,15 @@ const PDFSwapCheck = (() => {
           for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * w + x) * 4, g = (P[i] + P[i + 1] + P[i + 2]) / 3; if (g < lo) lo = g; if (g > hi) hi = g; }
           return hi - lo;
         };
+        // a place left blank on purpose (a barcode, a value blanked rather than drawn) draws nothing
+        // by design: a box that lies mostly inside such places is not asked for ink
+        const blanks = ((res.cleared && res.cleared.get(p)) || []).map((box) => {
+          const r = ra.viewport.convertToViewportRectangle([box[0] - PAD, box[1] - PAD, box[2] + PAD, box[3] + PAD]);
+          return [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+        });
+        const blank = ([x0, y0, x1, y1]) => blanks.reduce((n, c) => n + Math.max(0, Math.min(x1, c[2]) - Math.max(x0, c[0])) * Math.max(0, Math.min(y1, c[3]) - Math.max(y0, c[1])), 0) > 0.5 * (x1 - x0) * (y1 - y0);
         for (const [x0, y0, x1, y1] of boxes) {
-          if (x1 <= x0 || y1 <= y0) continue;
+          if (x1 <= x0 || y1 <= y0 || blank([x0, y0, x1, y1])) continue;
           if (spread(A, x0, y0, x1, y1) >= INK && spread(B, x0, y0, x1, y1) < INK) { inkBad.push("page " + (p + 1)); break; }
         }
       }

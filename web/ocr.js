@@ -532,7 +532,11 @@ const PDFSwapOCR = (() => {
       }
       return b;
     };
-    const meets = (a, b) => a && b && Math.min(a[2], b[2]) > Math.max(a[0], b[0]) && Math.min(a[3], b[3]) > Math.max(a[1], b[1]);
+    // the same value is the same place: side by side, and sharing most of a line's height. A box
+    // that only grazes another (a pixel of a tall box Tesseract drew over two lines) is a value of
+    // its own, and is painted where the second reader read it
+    const meets = (a, b) => a && b && Math.min(a[2], b[2]) > Math.max(a[0], b[0])
+      && Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > 0.5 * Math.min(a[3] - a[1], b[3] - b[1]);
     const kept = out.filter((o) => !res.lines[o.line.li].dl), spans = kept.map(span);
     for (const o of out) {
       if (!res.lines[o.line.li].dl) continue;
@@ -1815,6 +1819,16 @@ const PDFSwapOCR = (() => {
   /** Reads whether a picture just read is an ID card, and if so finds its photos: sets res.idCard
    * and res.photos. */
   function cardCheck(svc, img, res) {
+    idCheck(svc, img, res);
+    // a health insurance card (member ID, group number, RxBIN and the like): its people and
+    // numbers are found by the rules, its barcode here
+    const P = globalThis.PDFSwapPII;
+    res.healthCard = !res.idCard && !!(P && P.isHealthCard && P.isHealthCard(pageText(res).map((l) => l.text)));
+    // a card's barcode holds what the card prints (a licence's, its holder's name, birth date
+    // and address): it cannot be swapped, so it is blanked
+    res.barcodes = res.idCard || res.healthCard ? findBarcodes(img, res) : [];
+  }
+  function idCheck(svc, img, res) {
     const signs = idSigns(res);
     if (signs >= 3) { res.idCard = true; res.photos = findPhotos(svc, img, res); return; }
     res.idCard = false;
@@ -1822,6 +1836,81 @@ const PDFSwapOCR = (() => {
     const F = svc.faces || globalThis.PDFSwapFaces;
     const photo = F ? F.find(img, printedWords(res)) : { portrait: null };
     if (photo.portrait) { res.idCard = true; res.photos = findPhotos(svc, img, res, photo); }
+  }
+  /** The barcodes on a picture: a PDF417 code (a licence's), a line of bars, or a square code.
+   * A barcode is a block of ink in bars, black and white with no greys between, its strokes
+   * running mostly up and down (a square code's both ways), packed with no gaps a line of print
+   * leaves between its words and lines, and not read as words. Returns their boxes, with a little
+   * of the white around them. */
+  function findBarcodes(img, res) {
+    const { w, h } = img, gray = toGray(img.data, w * h);
+    const c = Math.max(8, Math.round(Math.min(w, h) / 300)), cw = Math.ceil(w / c), ch = Math.ceil(h / c);
+    // a cell is busy where its ink is cut into many strokes across
+    const busy = new Uint8Array(cw * ch);
+    for (let cy = 0; cy < ch; cy++) for (let cx = 0; cx < cw; cx++) {
+      let dark = 0, n = 0, cuts = 0;
+      for (let y = cy * c; y < Math.min(h, cy * c + c); y++) {
+        let last = -1;
+        for (let x = cx * c; x < Math.min(w, cx * c + c); x++) { const d = gray[y * w + x] < 128 ? 1 : 0; dark += d; n++; if (last >= 0 && d !== last) cuts++; last = d; }
+      }
+      busy[cy * cw + cx] = n && dark / n > 0.1 && dark / n < 0.9 && cuts / Math.max(1, Math.min(c, h - cy * c)) >= 0.5 ? 1 : 0;
+    }
+    // joined across the one-cell gaps a wide white bar leaves
+    const joined = new Uint8Array(cw * ch);
+    for (let i = 0; i < busy.length; i++) if (busy[i] || (i % cw > 0 && i % cw < cw - 1 && busy[i - 1] && busy[i + 1])) joined[i] = 1;
+    const seen = new Uint8Array(cw * ch), out = [];
+    const words = res.lines.flatMap((l) => l.words).filter((wd) => wd.conf >= 85 && wd.syms.filter((sy) => /[\p{L}\p{N}]/u.test(sy.c)).length >= 3);
+    for (let i = 0; i < joined.length; i++) {
+      if (!joined[i] || seen[i]) continue;
+      const stack = [i]; seen[i] = 1;
+      let cells = 0, x0 = cw, y0 = ch, x1 = 0, y1 = 0;
+      while (stack.length) {
+        const k = stack.pop(), x = k % cw, y = (k - x) / cw;
+        cells++; x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const xx = x + dx, yy = y + dy, j = yy * cw + xx;
+          if (xx >= 0 && yy >= 0 && xx < cw && yy < ch && joined[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (bw < 12 || bh < 3 || cells / (bw * bh) < 0.8) continue;
+      const box = [x0 * c, y0 * c, Math.min(w, (x1 + 1) * c), Math.min(h, (y1 + 1) * c)];
+      // its ink: bars cut across (cuts along a row), how often a column changes going down, and
+      // how much of it is neither black nor white
+      let dark = 0, n = 0, across = 0, down = 0, grey = 0;
+      for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) {
+        const v = gray[y * w + x], d = v < 128;
+        n++; if (d) dark++; if (v > 70 && v < 185) grey++;
+        if (x > box[0] && d !== gray[y * w + x - 1] < 128) across++;
+        if (y > box[1] && d !== gray[(y - 1) * w + x] < 128) down++;
+      }
+      const square = bw / bh > 0.6 && bw / bh < 1.7 && cells / (bw * bh) > 0.9;
+      if (dark / n < 0.25 || dark / n > 0.75 || grey / n > 0.3 || across / n < 0.04 || (down / across > 0.4 && !square)) continue;
+      // print the readers read with confidence is not a code
+      const read = words.reduce((a, wd) => a + Math.max(0, Math.min(box[2], wd.box[2]) - Math.max(box[0], wd.box[0])) * Math.max(0, Math.min(box[3], wd.box[3]) - Math.max(box[1], wd.box[1])), 0);
+      if (read > 0.2 * n) continue;
+      // a code's start and stop bars are solid ink, no cuts: taken in, as far as columns of ink
+      // the code's height reach out from it
+      const inked = (x) => { let d = 0; for (let y = box[1]; y < box[3]; y++) if (gray[y * w + x] < 128) d++; return d / (box[3] - box[1]); };
+      for (const [side, step] of [[0, -1], [2, 1]]) {
+        let x = box[side], gap = 0;
+        while (gap < 3 * c) { x += step; if (x < 0 || x >= w) break; if (inked(x) > 0.6) { box[side] = step < 0 ? x : x + 1; gap = 0; } else if (inked(x) < 0.05) gap++; else break; }
+      }
+      out.push([Math.max(0, box[0] - c), Math.max(0, box[1] - c), Math.min(w, box[2] + c), Math.min(h, box[3] + c)]);
+    }
+    return out;
+  }
+  /** A barcode painted over in the paper around it. */
+  function blankCode(img, b) {
+    const { w, h, data } = img, ring = [[], [], []];
+    for (let y = Math.max(0, b[1] - 6); y < Math.min(h, b[3] + 6); y++) for (let x = Math.max(0, b[0] - 6); x < Math.min(w, b[2] + 6); x++) {
+      if (x >= b[0] - 2 && x < b[2] + 2 && y >= b[1] - 2 && y < b[3] + 2) continue;
+      const i = (y * w + x) * 4;
+      for (let k = 0; k < 3; k++) ring[k].push(data[i + k]);
+    }
+    // the paper is the lightest half of what is around it
+    const tone = ring.map((r) => { const s = r.sort((p, q) => p - q); return s.length ? s[Math.floor(s.length * 0.75)] : 255; });
+    for (let y = b[1]; y < b[3]; y++) for (let x = b[0]; x < b[2]; x++) { const i = (y * w + x) * 4; data[i] = tone[0]; data[i + 1] = tone[1]; data[i + 2] = tone[2]; }
   }
   /** An ID card's photos, found when it is read: what the reader made of them is a face's
    * shading, not words, and is taken out before anything is searched. Returns the boxes. */
@@ -1939,15 +2028,18 @@ const PDFSwapOCR = (() => {
     const photoMissing = !!res.idCard && !portraits.length;
     // a faint copy with words printed over it keeps the words; only the photo goes
     const inPhoto = (b) => portraits.some((p) => !p.under && Math.min(p[2], b[2]) > Math.max(p[0], b[0]) && Math.min(p[3], b[3]) > Math.max(p[1], b[1]));
-    const marks = unread(res).filter((b) => !inPhoto(b));
+    const codes = res.barcodes || [];
+    const inCode = (b) => codes.some((p) => Math.min(p[2], b[2]) > Math.max(p[0], b[0]) && Math.min(p[3], b[3]) > Math.max(p[1], b[1]));
+    const marks = unread(res).filter((b) => !inPhoto(b) && !inCode(b));
     // handwritten cells whose token the review chose to swap (a row of the map names it)
     const handRows = new Map(rows.map((r) => [r.find, r]));
     // a value the readers did read and the rows found is painted by the lettering path, not twice
     const foundBoxes = found.flatMap((o) => { const L = res.lines[o.line.li], out = []; for (let k = o.s; k < o.e; k++) { const q = o.line.syms[o.line.map[k]]; if (q) out.push(L.words[q.wi].syms[q.si].box); } return out; });
     const covered = (b) => foundBoxes.some((f) => Math.min(f[2], b[2]) > Math.max(f[0], b[0]) && Math.min(f[3], b[3]) > Math.max(f[1], b[1]));
     const hands = (res.hands || []).filter((c) => handRows.has(c.token) && !covered(c.box));
-    if (!found.length && !portraits.length && !wipe.length && !hands.length && !(svc.marks === "erase" && marks.length)) return { found, edits: [], problems: [], unchanged: true, marks, portraits, photoMissing, wiped: [] };
+    if (!found.length && !portraits.length && !codes.length && !wipe.length && !hands.length && !(svc.marks === "erase" && marks.length)) return { found, edits: [], problems: [], unchanged: true, marks, portraits, photoMissing, wiped: [], codes: [] };
     for (const b of portraits) F.paint(img, b, { bilevel, under: !!b.under, faint: !!b.faint });
+    for (const b of codes) blankCode(img, b);
     const { edits, problems } = paint(img, res, found, { dpi: pic.dpi, bilevel, fontFirst, cover, renderGlyph: svc.renderer ? svc.renderer(img, img.prep) : null });
     // handwriting: its ink off the paper, a stand-in written in the same hand (or nothing, where
     // the review chose to erase). No read-back is asked of it: the readers cannot read a hand,
@@ -2021,7 +2113,7 @@ const PDFSwapOCR = (() => {
       }
     }
     const erased = svc.marks === "erase" && marks.length ? eraseWriting(img, img.prep, res, marks, edits.flatMap((ed) => ed.boxes).concat(portraits, wiped), pic.dpi, seeded(7)) : [];
-    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped, handDone, signs };
+    return { found, edits, problems, img, marks, erased, portraits, photoMissing, wiped, handDone, signs, codes };
   }
   /** What to try next on a picture whose painting did not pass: the values that did not read
    * back drawn in the matching font (where there is one to draw with), then every value that
@@ -2051,6 +2143,11 @@ const PDFSwapOCR = (() => {
   function signSaid(done, label) {
     const n = done.signs ? done.signs.length : 0;
     return n ? label + ": " + n + (n === 1 ? " signature" : " signatures") + " signed again with the stand-in name" : "";
+  }
+  /** What the report says about a card's barcode. */
+  function codeSaid(done, label) {
+    const n = done.codes ? done.codes.length : 0;
+    return n ? label + ": " + (n === 1 ? "the barcode" : n + " barcodes") + " on the card (a barcode holds what the card prints, and cannot be swapped) blanked out" : "";
   }
   /** What the report says about an ID card's photo. */
   function photoSaid(done, label) {
@@ -2084,7 +2181,7 @@ const PDFSwapOCR = (() => {
         // with loss is read back from what was written
         output = unorient(done.img, m);
         const back = lossy ? orient((await decodePages(svc, (await encodePages(svc, [output], dec, quality)).bytes, dec.kind === "heic" ? "x.jpg" : path)).pages[0], m) : done.img;
-        pageChecks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped) });
+        pageChecks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped, done.codes || []) });
         if (done.handDone && done.handDone.length) {
           const stuck = done.handDone.filter((d) => d.got.leftInk > 0);
           pageChecks.push({ name: "handwriting erased", passed: !stuck.length, detail: stuck.length ? stuck.length + " handwritten places still hold ink of the original" : "" });
@@ -2096,6 +2193,8 @@ const PDFSwapOCR = (() => {
       }
       const photoNote = photoSaid(done, label);
       if (photoNote) warnings.push(photoNote);
+      const codeNote = codeSaid(done, label);
+      if (codeNote) warnings.push(codeNote);
       const blankNote = blankSaid(done, label);
       if (blankNote) warnings.push(blankNote);
       const signNote = signSaid(done, label);
@@ -2130,7 +2229,7 @@ const PDFSwapOCR = (() => {
    * checked and written back under its own reference; the engine then swaps the page text (and
    * the hidden search text over a scan, where its picture was painted). */
   async function paintPdfPictures(svc, { model, prepared, rows }, bytes, pictures) {
-    const E_ = E(), out = { occurrences: [], rowsByPage: new Map(), changed: false, checks: [], warnings: [], extraAllowed: [] };
+    const E_ = E(), out = { occurrences: [], rowsByPage: new Map(), changed: false, checks: [], warnings: [], extraAllowed: [], extraCleared: [] };
     if (!pictures || !pictures.length) return out;
     const pdf = svc.pixels ? null : await svc.pdfjs(bytes);
     try {
@@ -2174,7 +2273,7 @@ const PDFSwapOCR = (() => {
             for (let i = 0; i < n; i++) { if (gray) raw[i] = stored.data[i * 4]; else { raw[i * 3] = stored.data[i * 4]; raw[i * 3 + 1] = stored.data[i * 4 + 1]; raw[i * 3 + 2] = stored.data[i * 4 + 2]; } }
             bytesOut = await svc.deflate(raw); filter = "FlateDecode"; back = done.img;
           }
-          checks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped) });
+          checks = await verify(svc.reader, up.data, back.data, up.w, up.h, pic.dpi, done.edits, rows, { lossy, erased: done.erased.concat(done.portraits, done.wiped, done.codes || []) });
           if (globalThis.PDFSWAP_TRACE) console.log("TRACE pdf try " + attempt + ": " + checks.filter((c) => !c.passed).map((c) => c.name + " (" + String(c.detail || "").replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\d/g, "9").slice(0, 160) + ")").join("; ") + " | problems: " + done.problems.map((p2) => p2.why).join("; "));
           const next = retry(svc, done, checks, { fontFirst, cover });
           if (!next) break;
@@ -2182,6 +2281,8 @@ const PDFSwapOCR = (() => {
         }
         const photoNote = photoSaid(done, label);
         if (photoNote) out.warnings.push(photoNote);
+        const codeNote = codeSaid(done, label);
+        if (codeNote) out.warnings.push(codeNote);
         const blankNote = blankSaid(done, label);
         if (blankNote) out.warnings.push(blankNote);
         const signNote = signSaid(done, label);
@@ -2199,14 +2300,18 @@ const PDFSwapOCR = (() => {
         const why = checks.every((c) => c.passed) ? "another value in this picture could not be painted" : "the painted picture failed its check (" + checks.filter((c) => !c.passed).map((c) => c.name + ": " + c.detail).join("; ") + ")";
         for (const ed of done.edits) {
           out.occurrences.push(occurrence(ed.occ, pic.page, label, ok, why, ed.boxes.flatMap(pdfBoxes)));
+          // a value blanked rather than drawn leaves its box without ink, by design
+          if (ok && ed.covered) out.extraCleared.push(...ed.boxes.flatMap(pdfBoxes));
           if (ok) for (const pg of pic.pages) { if (!out.rowsByPage.has(pg)) out.rowsByPage.set(pg, new Set()); out.rowsByPage.get(pg).add(ed.occ.row.id); }
         }
         for (const pr of done.problems) out.occurrences.push(occurrence(pr.occ, pic.page, label, false, pr.why));
         if (ok && done.portraits.length) out.extraAllowed.push(...done.portraits.flatMap(pdfBoxes));
-        if (ok && done.wiped && done.wiped.length) out.extraAllowed.push(...done.wiped.flatMap(pdfBoxes));
+        if (ok && done.codes && done.codes.length) { out.extraAllowed.push(...done.codes.flatMap(pdfBoxes)); out.extraCleared.push(...done.codes.flatMap(pdfBoxes)); }
+        if (ok && done.wiped && done.wiped.length) { out.extraAllowed.push(...done.wiped.flatMap(pdfBoxes)); out.extraCleared.push(...done.wiped.flatMap(pdfBoxes)); }
         if (ok && done.erased.length) {
           out.warnings.push(label + ": " + done.erased.length + (done.erased.length === 1 ? " place" : " places") + " of writing that could not be read erased");
           out.extraAllowed.push(...done.erased.flatMap(pdfBoxes));
+          out.extraCleared.push(...done.erased.flatMap(pdfBoxes));
         }
       }
     } finally { if (pdf) pdf.destroy(); }
@@ -2343,7 +2448,7 @@ const PDFSwapOCR = (() => {
     };
   }
 
-  return { isIdCard, printedWords, photoSaid, toGray, resize, paper, flatten, lineMask, prepare, readPage, readJob, workerMain, SHARED, pool, pageText, profileParts, findOnPage, paint, verify, jpegQuality, bank, lineMetrics, refine, service,
+  return { isIdCard, printedWords, photoSaid, findBarcodes, toGray, resize, paper, flatten, lineMask, prepare, readPage, readJob, workerMain, SHARED, pool, pageText, profileParts, findOnPage, paint, verify, jpegQuality, bank, lineMetrics, refine, service,
     mimeOf, unread, pictureNote, markHands, erase, readPictureFile, readPdfPictures, paintPictureFile, paintPdfPictures,
     orient, unorient, boxBack, placement, browserReader, renderPdf, readDrawnPages, checkDrawnPages, flattenPages, knownWords, unexplainedInk, decodeFile, encodeFile, deflate, glyphRenderer, pagePictures, pixelsOf };
 })();

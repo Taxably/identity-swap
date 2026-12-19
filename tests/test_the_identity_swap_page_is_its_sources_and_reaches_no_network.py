@@ -124,7 +124,7 @@ def test_the_page_carries_the_readers_licences():
     assert "tesseract.js-core 7.0.0" in page
     second = _read(os.path.join(WEB, "docling-LICENSES.txt")).replace("-->", "-- >")
     assert second in page
-    assert "==== ONNX Runtime Web 1.22.0" in page and "==== PP-OCRv5 models" in page
+    assert "==== ONNX Runtime Web 1.22.0" in page and "==== PP-OCRv6 models" in page
 
 
 def _build():

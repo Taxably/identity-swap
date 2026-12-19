@@ -6179,7 +6179,7 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-==== PP-OCRv5 models (PaddleOCR: ch_PP-OCRv5_mobile_det, en_PP-OCRv5_rec_mobile and its English dictionary, in RapidOCR 3.4.0's ONNX form, as docling's RapidOCR engine runs them) ====
+==== PP-OCRv6 models (PaddleOCR: PP-OCRv6_det_small, PP-OCRv6_rec_small and the characters it reads, in RapidOCR 3.10.0's ONNX form, as docling's RapidOCR engine runs them) ====
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -6382,7 +6382,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
    See the License for the specific language governing permissions and
    limitations under the License.
 
-==== RapidOCR 3.4.0 (the ONNX form of the PP-OCR models, and the steps and settings this page reads them with) ====
+==== RapidOCR 3.10.0 (the ONNX form of the PP-OCR models, and the steps and settings this page reads them with) ====
 Copyright (c) 2021 RapidOCR Authors. All rights reserved.
 
                                  Apache License

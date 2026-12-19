@@ -20,9 +20,9 @@
   const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
   const nextFrame = () => new Promise((r) => setTimeout(r, 0));
 
-  const KIND = { name: "Name", business: "Business", city: "City", state: "State", ssn: "SSN", ssn4: "SSN (masked)", ein: "EIN", phone: "Phone", email: "Email", street: "Street", unit: "Suite / unit", zip: "ZIP", zip4: "ZIP+4", acct: "Account", idnum: "ID number", dob: "Birth date", iddate: "ID date", hand: "Handwriting", custom: "Your swap" };
+  const KIND = { name: "Name", business: "Business", city: "City", state: "State", ssn: "SSN", ssn4: "SSN (masked)", ein: "EIN", phone: "Phone", email: "Email", street: "Street", unit: "Suite / unit", zip: "ZIP", zip4: "ZIP+4", acct: "Account", idnum: "ID number", dob: "Birth date", iddate: "ID date", cardname: "Name (read poorly)", hand: "Handwriting", custom: "Your swap" };
   const TABS = [["all", "All"], ["name", "Names"], ["business", "Businesses"], ["ssn", "SSNs"], ["ein", "EINs"], ["address", "Addresses and ZIPs"], ["phone", "Phones and emails"], ["acct", "Accounts and IDs"], ["dob", "Dates"], ["hand", "Handwriting"], ["custom", "Your swaps"]];
-  const inTab = (it, tab) => tab === "all" || it.kind === tab || (tab === "ssn" && it.kind === "ssn4") || (tab === "address" && ["street", "unit", "city", "state", "zip", "zip4"].includes(it.kind)) || (tab === "phone" && ["phone", "email"].includes(it.kind)) || (tab === "acct" && it.kind === "idnum") || (tab === "dob" && it.kind === "iddate");
+  const inTab = (it, tab) => tab === "all" || it.kind === tab || (tab === "ssn" && it.kind === "ssn4") || (tab === "address" && ["street", "unit", "city", "state", "zip", "zip4"].includes(it.kind)) || (tab === "phone" && ["phone", "email"].includes(it.kind)) || (tab === "name" && it.kind === "cardname") || (tab === "acct" && it.kind === "idnum") || (tab === "dob" && it.kind === "iddate");
   const PAGE = 100;
 
   const S = { files: [], root: "", profiles: null, status: null, items: null, phrases: null, custom: [], copyOther: false, verify: true, tab: "all", query: "", page: 0, running: false, stop: false, results: null, addOpen: false, marks: "keep" };
@@ -196,7 +196,7 @@
     fill($("readOut"),
       el("p", { class: "small" }, "Read " + plural(S.files.length, "file") + " (" + fmtBytes(total) + ") in " + fmtTime(ms) + ". " + (S.clients.length ? plural(S.clients.length, "client folder") + " found." : "")),
       el("div", { class: "stats" },
-        stat(c.pdf, "PDFs"), stat(c.office, "spreadsheets and documents"), stat(c.scanned, "scanned pages and photos read"), stat(c.text, "text files"), c.zip ? stat(c.zip, "zip archives opened") : null, stat(kinds(["name"]), "names"), stat(kinds(["business"]), "businesses"), stat(kinds(["ssn", "ssn4"]), "SSNs"), stat(kinds(["ein"]), "EINs"),
+        stat(c.pdf, "PDFs"), stat(c.office, "spreadsheets and documents"), stat(c.scanned, "scanned pages and photos read"), stat(c.text, "text files"), c.zip ? stat(c.zip, "zip archives opened") : null, stat(kinds(["name", "cardname"]), "names"), stat(kinds(["business"]), "businesses"), stat(kinds(["ssn", "ssn4"]), "SSNs"), stat(kinds(["ein"]), "EINs"),
         stat(kinds(["street", "unit", "city", "state", "zip", "zip4"]), "addresses and ZIPs"), stat(kinds(["phone", "email"]), "phones and emails"), kinds(["hand"]) ? stat(kinds(["hand"]), "handwritten places") : null, stat(kinds(["acct", "idnum", "dob", "iddate"]), "accounts, IDs and dates")),
       c.scan + c.unreadable + c.other + c.skipped ? el("p", { class: "note warn" }, plural(c.scan + c.unreadable + c.other + c.skipped, "file") + " cannot be changed (" +
         [c.scan && plural(c.scan, "picture") + " with no text the reader could find", c.unreadable && plural(c.unreadable, "PDF") + " whose text cannot be read", c.other && plural(c.other, "file") + " of other kinds", c.skipped && plural(c.skipped, "locked or unreadable file")].filter(Boolean).join(", ") +
